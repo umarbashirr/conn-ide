@@ -63,7 +63,7 @@ await one.locator('.explorer-folders-view .monaco-list-row', { hasText: 'a.txt' 
 let conn;
 await check('Conn opens here, with another Conn in the background', async () => {
 	await until(async () => await holder() === 'one', 'Conn in the first window', 25000);
-	conn = conns()[0];
+	conn = await until(() => conns()[0], 'its page');
 	await conn.waitForFunction(() => !!window.connChat);
 	await conn.evaluate(() => document.querySelector('#boot')?.remove());
 	if (asked) { throw new Error('the other Conn was brought forward'); }

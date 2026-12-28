@@ -10,8 +10,16 @@ To check a build, on a hidden display and with throwaway settings:
 
     . conn/dev-env.sh; xvfb-run -a -s "-screen 0 1600x1000x24" node conn/check.mjs
 
-That one is about the editor. The same with `conn/check-agent.mjs` is about Conn
-in it, and with `conn/check-windows.mjs` about several windows.
+That one is about the editor. The others run the same way, one at a time:
+
+| Script | About |
+|---|---|
+| `conn/check-agent.mjs` | Conn in the editor |
+| `conn/check-windows.mjs` | Several windows |
+| `conn/check-edits.mjs` | Keeping and undoing what an agent changed |
+| `conn/check-inline.mjs` | Ctrl+K, and opening things from the chat |
+
+`conn/lib.mjs` is what the agent, edits and inline ones share.
 
 `conn/dev-env.sh` expects Node (the version in `.nvmrc`), pnpm and the X11,
 libsecret and Kerberos headers in `~/.cache/conn-ide-toolchain`. On a machine
@@ -37,6 +45,21 @@ either way: the code of the Conn app, unchanged, from `../conn` (or
   everything the page draws, so it makes room for notifications, and a picture
   stands in for it while a menu or a dialog is open on top.
 
+- `connEdits.ts` follows the agents' edits. It reads a file as an edit to it
+  starts, from the disk and never from the chat, where Conn masks vault values.
+- `connReview.ts` shows those edits with VS Code's own Keep and Undo. The agent
+  has already written the file: Keep accepts that, Undo puts the old text back.
+- `connRewriter.ts` and `connRewrite.ts` are Ctrl+K: one question to the CLI the
+  person is signed in to, through Conn's own code for one-off questions. The
+  answer is reviewed the same way, and is not saved until it is kept.
+- `connPage.ts` is what we add to Conn's page: the styles, and a script that
+  opens files named in the docked chat here instead of in Conn's side panel.
+
+Not reviewed: changes made by a shell command, deletes and moves, files with
+unsaved work, files outside the window's folder, and files that are binary, not
+UTF-8 or over 4 MB. Reloading a window ends its review and leaves the files as
+the agent wrote them.
+
 There is one Conn for all windows, and it follows the person between them. Its
 chats are in `~/.conn`, shared with the Conn app. Its vault and sign-ins are not
 shared yet.
@@ -49,7 +72,7 @@ Kept small, so upstream merges stay easy:
 |---|---|
 | `conn/` | Our scripts |
 | `extensions/theme-conn` | Conn Dark and Conn Light, written by `conn/theme.mjs` |
-| `src/vs/workbench/contrib/conn` | The switch and docked chat, and Conn's defaults: Copilot, telemetry and experiments off |
+| `src/vs/workbench/contrib/conn` | The switch, docked chat, review and Ctrl+K, and Conn's defaults: Copilot, telemetry and experiments off |
 | `layout.ts` | A wider secondary side bar to start with |
 | `product.json`, icons, watermark | Written by `conn/brand.mjs` |
 | `workbench.common.main.ts`, `workbench.desktop.main.ts` | One import each |

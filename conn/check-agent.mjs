@@ -1,47 +1,10 @@
 // Takes real Claude Code turns in Conn inside the built app, docked beside the
-// code and in Agent mode, on a hidden display with a throwaway HOME. The CLI talks to the stand-in
-// API from the Conn repo, so no account is used.
+// code and in Agent mode.
 //   . conn/dev-env.sh; xvfb-run -a -s "-screen 0 1600x1000x24" node conn/check-agent.mjs [folder for screenshots]
-import { _electron } from 'playwright-core';
-import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
-
-const root = path.resolve(import.meta.dirname, '..');
-const conn = process.env.CONN_APP_ROOT ?? path.join(root, '../conn');
-const verify = path.join(conn, '.claude/skills/verify');
-const shots = path.resolve(process.argv[2] ?? path.join(root, '.build/conn-shots'));
-fs.mkdirSync(shots, { recursive: true });
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'conn-ide-agent-'));
-const at = (...p) => path.join(tmp, ...p);
-const project = at('shop');
-fs.mkdirSync(at('home/.conn'), { recursive: true });
-fs.cpSync(path.join(verify, 'fixtures/shop'), project, { recursive: true });
-const git = (...a) => execFileSync('git', ['-c', 'user.name=check', '-c', 'user.email=check@localhost', ...a], { cwd: project });
-git('init', '-q'); git('add', '.'); git('commit', '-qm', 'start');
-fs.writeFileSync(at('home/.zshrc'), '');
-fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 }, tours: { off: true } }));
-
-const env = { ...process.env, HOME: at('home') };
-if (!env.VSCODE_SKIP_BUILTIN_EXTENSIONS) { console.error('Source conn/dev-env.sh first.'); process.exit(2); }
-env.CONN_IDE_TOOLCHAIN ??= path.join(os.homedir(), '.cache/conn-ide-toolchain');
-for (const k of Object.keys(env)) { if (/^(CLAUDE|ANTHROPIC|ELECTRON_RUN_AS_NODE$|WAYLAND_DISPLAY$|XDG_CONFIG_HOME$|XDG_RUNTIME_DIR$|DBUS_SESSION_BUS_ADDRESS$)/.test(k)) { delete env[k]; } }
-
-const until = async (fn, what, ms = 20000) => {
-	for (const end = Date.now() + ms; ;) {
-		const got = await fn();
-		if (got) { return got; }
-		if (Date.now() > end) { throw new Error(`waited ${ms}ms for ${what}`); }
-		await new Promise((r) => setTimeout(r, 100));
-	}
-};
-const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
-
-const api = spawn(process.execPath, [path.join(verify, 'claude-api.mjs'), project], { cwd: tmp, env, stdio: ['ignore', fs.openSync(at('api.log'), 'w'), 'inherit'] });
-const port = await until(() => /listening (\d+)/.exec(read(at('api.log')))?.[1], 'the stand-in API');
-Object.assign(env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-ant-conn-verify', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+import { apiPid, app, ask, at, check, command, conn, errors, expect, placed, project, read, run, screen, until } from './lib.mjs';
 
 const visits = [], agents = new Set();
 const site = http.createServer((req, res) => {
@@ -51,55 +14,8 @@ const site = http.createServer((req, res) => {
 });
 await new Promise((r) => site.listen(0, '127.0.0.1', r));
 
-const sweep = () => {
-	for (const pid of fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid)) {
-		if (read(`/proc/${pid}/environ`).includes(`HOME=${at('home')}`)) { try { process.kill(Number(pid), 'SIGKILL'); } catch { } }
-	}
-	fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-};
-setTimeout(() => { console.log('FAIL  the run took over 75s'); sweep(); process.exit(1); }, 75000).unref();
-let failed = 0, page, agent;
-const check = async (name, fn) => {
-	const from = Date.now();
-	try { const note = await fn(); console.log(`ok    ${name}${note ? `  (${note})` : ''}  ${Date.now() - from}ms`); }
-	catch (e) { failed++; console.log(`FAIL  ${name}: ${String(e.message ?? e).split('\n')[0]}`); await (agent ?? page)?.screenshot({ path: path.join(shots, `agent-fail-${failed}.png`) }).catch(() => { }); }
-};
-const expect = (ok, why) => { if (!ok) { throw new Error(why); } };
-
-const app = await _electron.launch({
-	executablePath: path.join(root, 'conn/run.sh'), cwd: root, env: { ...env, CONN_APP_ROOT: conn }, timeout: 60000, chromiumSandbox: true,
-	args: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-release-notes', '--password-store=basic', `--user-data-dir=${at('data')}`, `--extensions-dir=${at('ext')}`],
-});
-let log = '';
-app.process().stdout.on('data', (d) => { log += d; }); app.process().stderr.on('data', (d) => { log += d; });
-const errors = [];
-// The screen itself: a page's own screenshot is cut short by Conn's zoom, and leaves out its browser.
-const screen = async (name) => { await new Promise((r) => setTimeout(r, 400)); execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'x11grab', '-video_size', '1600x1000', '-i', process.env.DISPLAY, '-frames:v', '1', path.join(shots, `${name}.png`)]); };
-// Conn's view in the editor window, and the window's own size.
-const placed = () => app.evaluate(({ BrowserWindow, View, WebContentsView }) => {
-	const host = BrowserWindow.getAllWindows().find((w) => /workbench/.test(w.webContents.getURL()));
-	const view = host.contentView.children.find((v) => v instanceof View && !(v instanceof WebContentsView));
-	const [width, height] = host.getContentSize();
-	return { width, height, visible: !!view?.getVisible(), at: view?.getBounds() ?? { x: 0, y: 0, width: 0, height: 0 } };
-});
-try {
-	page = await app.firstWindow();
-	page.setDefaultTimeout(15000);
-	page.on('pageerror', (e) => errors.push(e.stack ?? e.message)); page.on('console', (m) => { if (m.type() === 'error') { log += `[page] ${m.text()}\n`; } });
-	const command = async (text) => {
-		await page.bringToFront();
-		await page.keyboard.press('Control+Shift+P');
-		const box = page.locator('.quick-input-widget input').first();
-		await box.waitFor(); await box.fill(`>${text}`);
-		await page.locator('.quick-input-list .monaco-list-row', { hasText: text }).first().waitFor();
-		await page.keyboard.press('Enter');
-	};
-	const ask = async (text) => {
-		await agent.locator('#composer [contenteditable="true"]').click();
-		await agent.keyboard.insertText(text);
-		await agent.keyboard.press('Enter');
-	};
-
+let agent;
+await run(async (page) => {
 	await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'index.html' }).dblclick({ timeout: 30000 });
 	await page.locator('.monaco-editor .view-line', { hasText: 'Your cart' }).waitFor();
 
@@ -119,17 +35,12 @@ try {
 	const rails = () => agent.evaluate(() => ['[data-slot=spaces-rail]', '#window-controls'].map((s) => !!document.querySelector(s)?.offsetWidth).join());
 
 	await check('Conn is docked beside the code', async () => {
-		agent = await until(() => app.context().pages().find((w) => /build\/renderer\/index\.html/.test(w.url())), 'Conn', 30000);
-		agent.on('pageerror', (e) => errors.push(e.message));
-		agent.setDefaultTimeout(15000);
-		await agent.waitForFunction(() => !!window.connChat);
-		await agent.evaluate(() => document.querySelector('#boot')?.remove());
-		await agent.locator('#composer [contenteditable="true"]').waitFor();
+		agent = await conn();
 		await until(docked, 'it to be on the right');
 		expect(await rails() === 'false,false', 'its rail or window buttons show');
 		await fills();
 	});
-	if (!agent) { throw new Error(`no Conn:\n${log.split('\n').filter((l) => /conn|error/i.test(l)).slice(-12).join('\n')}`); }
+	if (!agent) { throw new Error('no Conn'); }
 	await check('Claude edits a file, once allowed', async () => {
 		await ask('edit index.html: <h1>Your cart</h1> => <h1>Your basket</h1> ;; say: All done.');
 		await agent.getByRole('button', { name: 'Allow', exact: true }).first().click({ timeout: 30000 });
@@ -225,18 +136,10 @@ try {
 	await check('no errors thrown in Conn', async () => { expect(!errors.length, [...new Set(errors)].slice(0, 3).join(' | ')); });
 	await check('quitting ends everything', async () => {
 		await app.evaluate(({ app }) => { setTimeout(() => app.quit(), 50); });
-		const held = () => fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid && Number(pid) !== api.pid && read(`/proc/${pid}/environ`).includes(`HOME=${at('home')}`)
+		const held = () => fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid && Number(pid) !== apiPid && read(`/proc/${pid}/environ`).includes(`HOME=${at('home')}`)
 			// OpenCode, Cursor and Codex start helpers that outlive Conn on its own too.
 			&& !/opencode|cursor-agent|openai\/plugins/.test(read(`/proc/${pid}/cmdline`)));
 		await until(() => !held().length, 'the last process', 12000).catch((e) => { throw new Error(`${e.message}: ${held().map((pid) => read(`/proc/${pid}/cmdline`).replaceAll('\0', ' ').slice(0, 90)).join(' | ')}`); });
 	});
-} catch (e) { failed++; console.log(`FAIL  ${e.message}`); console.log(errors.slice(0, 3).join('\n')); for (const f of fs.globSync(at('data/logs/*/window1/renderer.log'))) { console.log(read(f).split('\n').filter((l) => /error/i.test(l) || /^\s+at /.test(l)).slice(0, 14).join('\n')); } await screen('agent-fail'); }
-finally {
-	await Promise.race([app.close().catch(() => { }), new Promise((r) => setTimeout(r, 5000))]);
-	try { app.process().kill('SIGKILL'); } catch { }
-	api.kill(); site.close();
-	fs.writeFileSync(path.join(root, '.build/conn-logs/agent-app.log'), log);
-}
-sweep();
-console.log(failed ? `${failed} failed` : 'all passed');
-process.exit(failed ? 1 : 0);
+	site.close();
+});

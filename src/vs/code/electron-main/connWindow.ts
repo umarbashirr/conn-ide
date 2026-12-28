@@ -6,18 +6,7 @@
 import electron from 'electron';
 import { EventEmitter } from 'events';
 import { ConnMode, IConnPicture } from '../../platform/conn/common/conn.js';
-
-// What Conn's page leaves out while it is part of an editor window: the window's own buttons and, docked beside
-// the code, everything but the chat. Its chat list is not hidden here but put away, so its Sessions button floats it.
-const PAGE_STYLE = `
-html[data-ide] #window-controls { display: none !important; }
-html[data-ide] #sheet { --winctl: 6px !important; }
-html[data-ide] #shell, html[data-ide] #shell * { -webkit-app-region: no-drag !important; }
-html[data-ide=docked] [data-slot=spaces-rail], html[data-ide=docked] [data-panel]#rail, html[data-ide=docked] [data-panel]#right,
-html[data-ide=docked] [data-separator] { display: none !important; }
-html[data-ide=docked] [data-panel]#content, html[data-ide=docked] [data-panel]#agent { flex: 1 1 100% !important; }
-html[data-ide=docked] #sheet { margin: 0 !important; border: 0 !important; border-radius: 0 !important; }
-`;
+import { PAGE_SCRIPT, PAGE_STYLE } from './connPage.js';
 
 /** The events of its window that Conn listens to, and that come from the editor's here. */
 const HOST_EVENTS = ['focus', 'blur', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'minimize', 'restore'];
@@ -26,6 +15,8 @@ const HOST_EVENTS = ['focus', 'blur', 'maximize', 'unmaximize', 'enter-full-scre
 export interface IConnWindowOwner {
 	reveal(): void;
 	putAway(): void;
+	/** Conn told its page something. */
+	told(channel: string, payload: unknown): void;
 }
 
 /**
@@ -53,6 +44,13 @@ export class ConnWindow extends EventEmitter {
 		}
 		this.contentView.addChildView(this.page);
 		this.contentView.setVisible(false);
+		const contents = this.page.webContents;
+		const send = contents.send.bind(contents);
+		contents.send = (channel, ...args) => {
+			owner.told(channel, args[0]);
+			send(channel, ...args);
+		};
+		contents.on('did-finish-load', () => contents.executeJavaScript(PAGE_SCRIPT).catch(() => { /* it is loading again */ }));
 		this.page.webContents.on('dom-ready', () => {
 			this.page.webContents.insertCSS(PAGE_STYLE);
 			const mode = this.mode;

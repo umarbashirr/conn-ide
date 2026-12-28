@@ -81,3 +81,43 @@
 	background: color-mix(in srgb, var(--vscode-titleBar-activeForeground) 14%, transparent);
 	color: var(--vscode-titleBar-activeForeground);
 }
+
+/* The box for an inline edit, over the lines it is about. */
+.monaco-editor .conn-rewrite .conn-rewrite-box {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	box-sizing: border-box;
+	max-width: 640px;
+	height: calc(100% - 8px);
+	margin: 4px 24px 4px 0;
+	padding: 0 10px 0 4px;
+	border: 1px solid var(--vscode-focusBorder);
+	border-radius: 8px;
+	background: var(--vscode-input-background);
+}
+
+.monaco-editor .conn-rewrite .monaco-inputbox {
+	flex: 1;
+	min-width: 120px;
+	border: 0;
+	outline: none !important; /* the box has it */
+}
+
+.monaco-editor .conn-rewrite .conn-rewrite-status {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+.monaco-editor .conn-rewrite .conn-rewrite-status.failed {
+	color: var(--vscode-errorForeground);
+}
+
+.monaco-editor .conn-rewrite-lines {
+	background: var(--vscode-editor-inactiveSelectionBackground);
+}

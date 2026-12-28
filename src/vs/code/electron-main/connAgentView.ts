@@ -8,16 +8,19 @@ import type { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import { createRequire } from 'module';
 import { promisify } from 'util';
-import { ConnEvent, ConnRequest, IConnPlacement } from '../../platform/conn/common/conn.js';
+import { ConnEvent, ConnRequest, IConnOpen, IConnPlacement, IConnRewrite } from '../../platform/conn/common/conn.js';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
 import { Event } from '../../base/common/event.js';
 import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
-import { basename, join, sep } from '../../base/common/path.js';
+import { basename, join, resolve, sep } from '../../base/common/path.js';
 import { IProcessEnvironment, isMacintosh } from '../../base/common/platform.js';
 import { sanitizeProcessEnvironment } from '../../base/common/processes.js';
 import { IEnvironmentMainService } from '../../platform/environment/electron-main/environmentMainService.js';
 import { ILifecycleMainService } from '../../platform/lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../platform/log/common/log.js';
+import { ConnEdits } from './connEdits.js';
+import { CONN_LINK } from './connPage.js';
+import { ConnRewriter } from './connRewriter.js';
 import { ConnWindow } from './connWindow.js';
 
 type Listener = (...args: unknown[]) => void;
@@ -127,6 +130,9 @@ export class ConnAgentView extends Disposable {
 	private placement: IConnPlacement | undefined;
 	private folder: string | undefined;
 
+	private readonly rewriter = new ConnRewriter();
+	private readonly edits = new ConnEdits(() => this.folder, path => this.tellAll(ConnEvent.Editing, path), edited => this.tellAll(ConnEvent.Edited, edited));
+
 	constructor(
 		@IEnvironmentMainService environmentMainService: IEnvironmentMainService,
 		@ILifecycleMainService lifecycleMainService: ILifecycleMainService,
@@ -142,6 +148,17 @@ export class ConnAgentView extends Disposable {
 		const focus = () => this.window?.focusChat();
 		validatedIpcMain.on(ConnRequest.Focus, focus);
 		validatedIpcMain.handle(ConnRequest.Picture, async event => this.host?.webContents === event.sender ? this.window?.picture() ?? [] : []);
+		validatedIpcMain.handle(ConnRequest.Rewrite, async (_event, request: IConnRewrite) => {
+			try {
+				if (!this.loaded) {
+					await this.start(request.folder);
+				}
+				return { lines: await this.rewriter.rewrite(request) };
+			} catch (error) {
+				this.logService.error('[conn] could not rewrite', error);
+				return { error: error.message };
+			}
+		});
 		const came = (_event: unknown, window: Electron.BrowserWindow) => {
 			if (this.loaded && window !== this.host && !this.windows.has(window)) {
 				window.webContents.send(ConnEvent.Come);
@@ -153,6 +170,7 @@ export class ConnAgentView extends Disposable {
 			validatedIpcMain.removeListener(ConnRequest.Place, place);
 			validatedIpcMain.removeListener(ConnRequest.Focus, focus);
 			validatedIpcMain.removeHandler(ConnRequest.Picture);
+			validatedIpcMain.removeHandler(ConnRequest.Rewrite);
 		}));
 
 		// Not before-quit, where Conn does this on its own: an editor with unsaved work can still call the quit off.
@@ -204,6 +222,35 @@ export class ConnAgentView extends Disposable {
 		}
 	}
 
+	private tellAll(event: ConnEvent, ...args: unknown[]): void {
+		for (const window of electron.BrowserWindow.getAllWindows()) {
+			if (!this.windows.has(window) && !connContents.has(window.webContents)) {
+				window.webContents.send(event, ...args);
+			}
+		}
+	}
+
+	/** What the docked page asks of the editor (see PAGE_SCRIPT). */
+	private async asked(link: URL): Promise<{ ok?: true; error?: string }> {
+		switch (link.hostname) {
+			case 'has':
+			case 'open': {
+				const args = link.searchParams;
+				const path = resolve(args.get('dir') || this.folder || '/', args.get('path') ?? '');
+				if (!await fs.stat(path).then(stat => stat.isFile(), () => false)) {
+					return { error: 'there is no such file' };
+				}
+				if (link.hostname === 'open') {
+					this.tell(ConnEvent.Open, { path, line: Number(args.get('line')) || undefined } satisfies IConnOpen);
+				}
+				return { ok: true };
+			}
+			case 'review': this.tell(ConnEvent.Review); return { ok: true };
+			case 'widen': this.tell(ConnEvent.Widen); return { ok: true };
+			default: return { error: 'the editor does not know that' };
+		}
+	}
+
 	private async start(folder: string | undefined): Promise<void> {
 		if (this.loaded) {
 			this.onActivate.forEach(listener => listener());
@@ -230,12 +277,16 @@ export class ConnAgentView extends Disposable {
 		const inside = join(this.root, 'src', sep);
 		const original = loader._load;
 		const cleaned = new Map<unknown, unknown>();
+		const rewriter = this.rewriter;
 		loader._load = function (request, parent, isMain) {
 			const conns = !!parent?.filename?.startsWith(inside);
 			if (conns && request === 'electron') {
 				return facade;
 			}
 			const exports = original.call(this, request, parent, isMain);
+			if (conns && basename(request) === 'memory-review') {
+				return rewriter.listen(exports as Record<string, Function>);
+			}
 			const clean = conns && startsProcesses[basename(request)];
 			if (!clean) {
 				return exports;
@@ -335,7 +386,18 @@ export class ConnAgentView extends Disposable {
 			get: (target, key) => key === 'setApplicationMenu' ? (menu: Electron.Menu | null) => { this.menu = menu; } : Reflect.get(target, key)
 		});
 
-		return this.over(electron, { app, BrowserWindow, WebContentsView, Menu, dialog });
+		const ipcMain = new Proxy(electron.ipcMain, {
+			get: (target, key) => {
+				if (key === 'handle') {
+					return (channel: string, handler: Parameters<Electron.IpcMain['handle']>[1]) => target.handle(channel, channel !== 'links:openExternal' ? handler : (event, args) =>
+						String(args?.url).startsWith(CONN_LINK) ? this.asked(new URL(args.url)) : handler(event, args));
+				}
+				const value = Reflect.get(target, key);
+				return typeof value === 'function' ? value.bind(target) : value;
+			}
+		});
+
+		return this.over(electron, { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain });
 	}
 
 	/** `target` with some of its members replaced. The rest run on `target` itself, as Electron's own objects insist. */
@@ -365,7 +427,15 @@ export class ConnAgentView extends Disposable {
 		delete process.env['CONN_CWD'];
 		const window = this.window = new ConnWindow(options, {
 			reveal: () => this.tell(ConnEvent.Reveal),
-			putAway: () => this.tell(ConnEvent.PutAway)
+			putAway: () => this.tell(ConnEvent.PutAway),
+			told: (channel, payload) => {
+				try {
+					this.rewriter.heard(channel, payload);
+					this.edits.heard(channel, payload);
+				} catch (error) {
+					this.logService.error('[conn] could not follow a message', error); // Conn still gets it
+				}
+			}
 		});
 		connContents.add(window.webContents);
 		if (this.host && this.placement) {
