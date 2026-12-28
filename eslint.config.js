@@ -3068,4 +3068,12 @@ export default [
 			'local/code-no-new-javascript-files': 'error',
 		},
 	},
+	// Conn's own files are not Microsoft's, so they carry their own header.
+	{
+		files: ['src/vs/workbench/contrib/conn/**/*.ts', 'conn/**/*.mjs'],
+		rules: {
+			'header/header': 'off',
+			'local/code-no-new-javascript-files': 'off',
+		},
+	},
 ];

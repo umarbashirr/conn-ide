@@ -520,4 +520,7 @@ import './contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
 // Opener
 import './contrib/opener/browser/opener.contribution.js';
 
+// Conn
+import './contrib/conn/browser/conn.contribution.js';
+
 //#endregion
