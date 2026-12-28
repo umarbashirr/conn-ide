@@ -1,5 +1,5 @@
-// Opens Conn's agent view inside the built app and takes a real Claude Code turn
-// in it, on a hidden display with a throwaway HOME. The CLI talks to the stand-in
+// Takes real Claude Code turns in Conn inside the built app, docked beside the
+// code and in Agent mode, on a hidden display with a throwaway HOME. The CLI talks to the stand-in
 // API from the Conn repo, so no account is used.
 //   . conn/dev-env.sh; xvfb-run -a -s "-screen 0 1600x1000x24" node conn/check-agent.mjs [folder for screenshots]
 import { _electron } from 'playwright-core';
@@ -51,7 +51,13 @@ const site = http.createServer((req, res) => {
 });
 await new Promise((r) => site.listen(0, '127.0.0.1', r));
 
-setTimeout(() => { console.log('FAIL  the run took over 75s'); process.exit(1); }, 75000).unref();
+const sweep = () => {
+	for (const pid of fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid)) {
+		if (read(`/proc/${pid}/environ`).includes(`HOME=${at('home')}`)) { try { process.kill(Number(pid), 'SIGKILL'); } catch { } }
+	}
+	fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+};
+setTimeout(() => { console.log('FAIL  the run took over 75s'); sweep(); process.exit(1); }, 75000).unref();
 let failed = 0, page, agent;
 const check = async (name, fn) => {
 	const from = Date.now();
@@ -69,14 +75,17 @@ app.process().stdout.on('data', (d) => { log += d; }); app.process().stderr.on('
 const errors = [];
 // The screen itself: a page's own screenshot is cut short by Conn's zoom, and leaves out its browser.
 const screen = async (name) => { await new Promise((r) => setTimeout(r, 400)); execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'x11grab', '-video_size', '1600x1000', '-i', process.env.DISPLAY, '-frames:v', '1', path.join(shots, `${name}.png`)]); };
-const connWindow = (code) => app.evaluate(({ BrowserWindow }, act) => {
-	const w = BrowserWindow.getAllWindows().find((w) => /build\/renderer\/index\.html/.test(w.webContents.getURL()));
-	if (w && act === 'close') { w.close(); }
-	return w ? { visible: w.isVisible(), title: w.getTitle() } : null;
-}, code);
+// Conn's view in the editor window, and the window's own size.
+const placed = () => app.evaluate(({ BrowserWindow, View, WebContentsView }) => {
+	const host = BrowserWindow.getAllWindows().find((w) => /workbench/.test(w.webContents.getURL()));
+	const view = host.contentView.children.find((v) => v instanceof View && !(v instanceof WebContentsView));
+	const [width, height] = host.getContentSize();
+	return { width, height, visible: !!view?.getVisible(), at: view?.getBounds() ?? { x: 0, y: 0, width: 0, height: 0 } };
+});
 try {
 	page = await app.firstWindow();
 	page.setDefaultTimeout(15000);
+	page.on('pageerror', (e) => errors.push(e.stack ?? e.message)); page.on('console', (m) => { if (m.type() === 'error') { log += `[page] ${m.text()}\n`; } });
 	const command = async (text) => {
 		await page.bringToFront();
 		await page.keyboard.press('Control+Shift+P');
@@ -91,20 +100,36 @@ try {
 		await agent.keyboard.press('Enter');
 	};
 
-	await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'index.html' }).dblclick({ timeout: 45000 });
+	await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'index.html' }).dblclick({ timeout: 30000 });
 	await page.locator('.monaco-editor .view-line', { hasText: 'Your cart' }).waitFor();
 
-	await check('the command opens the agent view', async () => {
-		await command('Open Agent View');
-		agent = await until(() => app.windows().find((w) => /build\/renderer\/index\.html/.test(w.url())), 'the Conn window', 30000);
+	const mode = (name) => page.locator('.conn-switch button', { hasText: name });
+	const docked = async () => { const p = await placed(); return p.visible && p.at.x > p.width / 2 && p.at.x + p.at.width <= p.width && p.at.height > p.height / 2; };
+	const full = async () => { const p = await placed(); return p.visible && p.at.x === 0 && p.at.width === p.width && p.at.y > 20 && p.at.y < 60 && p.at.y + p.at.height === p.height; };
+	// The chat has the whole column, whatever was open beside it in Agent mode, and nothing else is drawn there.
+	const fills = async () => {
+		const widths = () => agent.evaluate(() => [document.querySelector('section#agent').getBoundingClientRect().width, innerWidth].map(Math.round));
+		await until(async () => { const [chat, all] = await widths(); return chat > all - 4; }, 'the chat to fill the column').catch(async (e) => { throw new Error(`${e.message}: ${(await widths()).join(' of ')}`); });
+		await until(() => app.evaluate(({ BrowserWindow, View, WebContentsView }) => {
+			const host = BrowserWindow.getAllWindows().find((w) => /workbench/.test(w.webContents.getURL()));
+			const view = host.contentView.children.find((v) => v instanceof View && !(v instanceof WebContentsView)), { width, height } = view.getBounds();
+			return view.children.filter((v) => { const b = v.getBounds(); return v.getVisible() && b.width > 0 && b.height > 0 && b.x < width && b.y < height && b.x + b.width > 0 && b.y + b.height > 0; }).length === 1;
+		}), 'only the chat to be drawn');
+	};
+	const rails = () => agent.evaluate(() => ['[data-slot=spaces-rail]', '#window-controls'].map((s) => !!document.querySelector(s)?.offsetWidth).join());
+
+	await check('Conn is docked beside the code', async () => {
+		agent = await until(() => app.context().pages().find((w) => /build\/renderer\/index\.html/.test(w.url())), 'Conn', 30000);
 		agent.on('pageerror', (e) => errors.push(e.message));
 		agent.setDefaultTimeout(15000);
 		await agent.waitForFunction(() => !!window.connChat);
 		await agent.evaluate(() => document.querySelector('#boot')?.remove());
 		await agent.locator('#composer [contenteditable="true"]').waitFor();
-		return (await connWindow()).title;
+		await until(docked, 'it to be on the right');
+		expect(await rails() === 'false,false', 'its rail or window buttons show');
+		await fills();
 	});
-	if (!agent) { throw new Error(`no agent view:\n${log.split('\n').filter((l) => /conn|error/i.test(l)).slice(-12).join('\n')}`); }
+	if (!agent) { throw new Error(`no Conn:\n${log.split('\n').filter((l) => /conn|error/i.test(l)).slice(-12).join('\n')}`); }
 	await check('Claude edits a file, once allowed', async () => {
 		await ask('edit index.html: <h1>Your cart</h1> => <h1>Your basket</h1> ;; say: All done.');
 		await agent.getByRole('button', { name: 'Allow', exact: true }).first().click({ timeout: 30000 });
@@ -113,7 +138,30 @@ try {
 	});
 	await screen('agent-1-turn');
 	await check('the open editor shows the agent\'s edit', () => page.locator('.monaco-editor .view-line', { hasText: 'Your basket' }).waitFor());
-	await page.screenshot({ path: path.join(shots, 'agent-2-editor.png') });
+	await check('a menu of the editor\'s shows over it', async () => {
+		await page.keyboard.press('Control+Shift+X'); // away from the file, whose own menu is not what this is about
+		await page.locator('.part.auxiliarybar .composite.title').click({ button: 'right' });
+		await page.locator('.context-view .monaco-menu').waitFor();
+		await until(async () => !(await placed()).visible, 'Conn to make way');
+		expect(await page.locator('.conn-surface img.conn-picture').count(), 'there is no picture in its place');
+		await screen('agent-2-menu');
+		await page.keyboard.press('Escape');
+		await until(docked, 'it to come back');
+	});
+	await check('the switch gives Conn the window', async () => {
+		await mode('Agent').click();
+		await until(full, 'it to fill the window');
+		await until(async () => await rails() === 'true,false', 'its rail');
+		await until(() => agent.evaluate(() => document.hasFocus()), 'the keyboard to follow');
+	});
+	await check('the command palette shows over it', async () => {
+		await page.keyboard.press('Control+Shift+P');
+		await page.locator('.quick-input-widget input').first().waitFor();
+		await until(async () => !(await placed()).visible, 'Conn to make way');
+		await screen('agent-4-palette');
+		await page.keyboard.press('Escape');
+		await until(full, 'it to come back');
+	});
 	await check('the agent follows a link in Conn\'s browser', async () => {
 		const url = `http://127.0.0.1:${site.address().port}/`;
 		const actions = [{ tool: 'navigate', url }, { tool: 'click', target: '#next' }];
@@ -125,6 +173,14 @@ try {
 		expect(agents.size && !named.length, `the page is told ${named[0]}`);
 	});
 	await screen('agent-3-browser');
+	await check('docked, its browser makes way for the chat', async () => {
+		await mode('Editor').click();
+		await until(docked, 'the editor');
+		await fills();
+		await screen('agent-6-docked-browser');
+		await mode('Agent').click();
+		await until(full, 'the agent');
+	});
 	const leaked = (file) => read(file).split('\n').map((l) => l.split('=')[0]).filter((k) => /^(VSCODE_|ELECTRON_|NODE_ENV$)/.test(k));
 	await check('Claude runs without VS Code\'s variables', async () => {
 		await ask(`bash: env > ${at('claude.txt')} ;; say: Ran it.`);
@@ -140,19 +196,33 @@ try {
 		await until(() => read(at('done.txt')), 'the terminal');
 		expect(!leaked(at('env.txt')).length, `it has ${leaked(at('env.txt')).join(', ')}`);
 	});
-	await check('closing the view keeps it, and the command brings it back', async () => {
-		await connWindow('close');
-		await until(async () => (await connWindow())?.visible === false, 'it to hide');
-		await command('Open Agent View');
-		await until(async () => (await connWindow())?.visible, 'it to come back');
+	await check('Ctrl+E switches from inside Conn, and back', async () => {
+		await agent.bringToFront();
+		await app.evaluate(({ webContents }) => {
+			const contents = webContents.getAllWebContents().find((c) => /build\/renderer\/index\.html/.test(c.getURL()));
+			contents.focus(); contents.sendInputEvent({ type: 'keyDown', keyCode: 'E', modifiers: ['control'] });
+		});
+		await until(docked, 'the editor');
 		expect(await agent.getByText('All done.').count(), 'the chat is gone');
+		await page.keyboard.press('Control+E');
+		await until(full, 'the agent');
+		await mode('Editor').click();
+		await until(docked, 'the editor again');
+		await fills();
 	});
+	await screen('agent-5-docked');
 	await check('the editor keeps its own shortcuts', async () => {
-		await page.bringToFront();
+		await page.locator('.monaco-editor .view-line').first().click();
 		await page.keyboard.press('Control+Shift+G'); await page.keyboard.press('G');
 		await page.locator('.scm-view .monaco-list-row', { hasText: 'index.html' }).waitFor();
 	});
-	await check('no errors thrown in the agent view', async () => { expect(!errors.length, [...new Set(errors)].slice(0, 3).join(' | ')); });
+	await check('closing the side bar puts it away', async () => {
+		await page.keyboard.press('Control+Alt+B');
+		await until(async () => !(await placed()).visible, 'it to go');
+		await command('Conn: Focus Chat');
+		await until(docked, 'it to come back');
+	});
+	await check('no errors thrown in Conn', async () => { expect(!errors.length, [...new Set(errors)].slice(0, 3).join(' | ')); });
 	await check('quitting ends everything', async () => {
 		await app.evaluate(({ app }) => { setTimeout(() => app.quit(), 50); });
 		const held = () => fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid && Number(pid) !== api.pid && read(`/proc/${pid}/environ`).includes(`HOME=${at('home')}`)
@@ -160,16 +230,13 @@ try {
 			&& !/opencode|cursor-agent|openai\/plugins/.test(read(`/proc/${pid}/cmdline`)));
 		await until(() => !held().length, 'the last process', 12000).catch((e) => { throw new Error(`${e.message}: ${held().map((pid) => read(`/proc/${pid}/cmdline`).replaceAll('\0', ' ').slice(0, 90)).join(' | ')}`); });
 	});
-} catch (e) { failed++; console.log(`FAIL  ${e.message}`); }
+} catch (e) { failed++; console.log(`FAIL  ${e.message}`); console.log(errors.slice(0, 3).join('\n')); for (const f of fs.globSync(at('data/logs/*/window1/renderer.log'))) { console.log(read(f).split('\n').filter((l) => /error/i.test(l) || /^\s+at /.test(l)).slice(0, 14).join('\n')); } await screen('agent-fail'); }
 finally {
 	await Promise.race([app.close().catch(() => { }), new Promise((r) => setTimeout(r, 5000))]);
 	try { app.process().kill('SIGKILL'); } catch { }
 	api.kill(); site.close();
-	for (const pid of fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid)) {
-		if (read(`/proc/${pid}/environ`).includes(`HOME=${at('home')}`)) { try { process.kill(Number(pid)); } catch { } }
-	}
 	fs.writeFileSync(path.join(root, '.build/conn-logs/agent-app.log'), log);
 }
-fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+sweep();
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

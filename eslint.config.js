@@ -3070,7 +3070,7 @@ export default [
 	},
 	// Conn's own files are not Microsoft's, so they carry their own header.
 	{
-		files: ['src/vs/workbench/contrib/conn/**/*.ts', 'src/vs/code/electron-main/conn*.ts', 'conn/**/*.mjs'],
+		files: ['src/vs/workbench/contrib/conn/**/*.ts', 'src/vs/platform/conn/**/*.ts', 'src/vs/code/electron-main/conn*.ts', 'conn/**/*.mjs'],
 		rules: {
 			'header/header': 'off',
 			'local/code-no-new-javascript-files': 'off',

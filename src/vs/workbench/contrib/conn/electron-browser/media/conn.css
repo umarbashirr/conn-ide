@@ -1,0 +1,83 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Conn contributors. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Conn itself is a view of Electron's over these, and they show while it is not there. */
+.conn-surface {
+	position: relative;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
+	background: var(--vscode-sideBar-background);
+}
+
+/* Over every part but the title bar, under menus, the command palette and notifications. */
+.monaco-workbench > .conn-surface.conn-cover {
+	display: none;
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	width: auto;
+	height: auto;
+	z-index: 100;
+	background: var(--vscode-titleBar-activeBackground);
+}
+
+.monaco-workbench > .conn-surface.conn-cover.visible {
+	display: block;
+}
+
+.conn-surface > .conn-picture {
+	position: absolute;
+}
+
+.conn-surface > .conn-message {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 24px;
+	text-align: center;
+	color: var(--vscode-descriptionForeground);
+	cursor: pointer;
+}
+
+.conn-switch {
+	display: flex;
+	align-items: center;
+	height: 22px;
+	padding: 2px;
+	margin: 0 6px;
+	border-radius: 6px;
+	background: color-mix(in srgb, var(--vscode-titleBar-activeForeground) 9%, transparent);
+	-webkit-app-region: no-drag;
+}
+
+.conn-switch > button {
+	height: 18px;
+	padding: 0 9px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: 12px;
+	line-height: 18px;
+	cursor: pointer;
+}
+
+.conn-switch > button:hover {
+	color: var(--vscode-titleBar-activeForeground);
+}
+
+.conn-switch > button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+}
+
+.conn-switch > button[aria-checked=true] {
+	background: color-mix(in srgb, var(--vscode-titleBar-activeForeground) 14%, transparent);
+	color: var(--vscode-titleBar-activeForeground);
+}

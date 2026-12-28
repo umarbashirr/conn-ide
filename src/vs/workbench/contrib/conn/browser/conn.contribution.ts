@@ -16,8 +16,6 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerDefaultCon
 		'telemetry.telemetryLevel': 'off',
 		'workbench.enableExperiments': false,
 		'workbench.settings.enableNaturalLanguageSearch': false,
-		// It opens for Copilot's chat, and is an empty column without it.
-		'workbench.secondarySideBar.defaultVisibility': 'hidden',
 		// Both of these introduce VS Code, not Conn.
 		'workbench.startupEditor': 'none',
 		'workbench.welcomePage.experimentalOnboarding': false,

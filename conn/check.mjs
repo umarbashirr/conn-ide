@@ -19,7 +19,8 @@ fs.writeFileSync(at('project/README.md'), '# Check project\n\nneedle-in-a-haysta
 const git = (...a) => execFileSync('git', ['-c', 'user.name=check', '-c', 'user.email=check@localhost', ...a], { cwd: project });
 git('init', '-q'); git('add', '.'); git('commit', '-qm', 'start');
 
-const env = { ...process.env, HOME: at('home') };
+// Without Conn, which has its own checks: this one is about the editor.
+const env = { ...process.env, HOME: at('home'), CONN_APP_ROOT: at('none') };
 env.CONN_IDE_TOOLCHAIN ??= path.join(os.homedir(), '.cache/conn-ide-toolchain');
 if (!env.VSCODE_SKIP_BUILTIN_EXTENSIONS) { console.error('Source conn/dev-env.sh first.'); process.exit(2); }
 for (const k of ['ELECTRON_RUN_AS_NODE', 'WAYLAND_DISPLAY', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) { delete env[k]; }
@@ -92,7 +93,7 @@ try {
 		const seen = await page.evaluate(() => [...document.querySelectorAll('[aria-label], .label-name, .pane-header')].filter((e) => e.getClientRects().length).map((e) => `${e.getAttribute('aria-label') ?? ''} ${e.textContent}`.trim().slice(0, 90)).filter((t) => /copilot|\bchat\b|agents? window|sign in to use ai/i.test(t)));
 		expect(!seen.length, [...new Set(seen)].join(' | '));
 	});
-	await check('leaves no empty column', async () => { expect(!await page.locator('.part.auxiliarybar').isVisible(), 'the secondary side bar is open'); });
+	await check('says so when Conn itself is missing', async () => { await page.locator('.part.auxiliarybar .conn-message', { hasText: 'Conn did not start' }).waitFor(); });
 	await shot('1-open');
 	await check('edits and saves a file', async () => {
 		await page.keyboard.press('Control+P');
