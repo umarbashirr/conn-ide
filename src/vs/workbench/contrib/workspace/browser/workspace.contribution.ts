@@ -16,6 +16,7 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, WorkspaceTrustUriResponse } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchContribution, WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -281,9 +282,13 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 			if (sessionsTrustNote) {
 				markdownDetails.push({ markdown: new MarkdownString(sessionsTrustNote) });
 			}
+			// Conn: its chat may ask at the same time. An answer to that is one to this.
+			const answered = new CancellationTokenSource();
+			const onTrusted = this.workspaceTrustManagementService.onDidChangeTrust(trusted => trusted && answered.cancel());
 			const { result } = await this.dialogService.prompt({
 				type: Severity.Info,
 				message,
+				token: answered.token,
 				custom: {
 					icon: Codicon.shield,
 					markdownDetails
@@ -307,6 +312,13 @@ export class WorkspaceTrustRequestHandler extends Disposable implements IWorkben
 				})()
 			});
 
+
+			onTrusted.dispose();
+			answered.dispose();
+			if (answered.token.isCancellationRequested) {
+				await this.workspaceTrustRequestService.completeWorkspaceTrustRequest(true);
+				return;
+			}
 
 			// Dialog result
 			switch (result) {

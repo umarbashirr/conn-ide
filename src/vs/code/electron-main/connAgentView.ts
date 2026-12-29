@@ -10,7 +10,7 @@ import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
 import { promisify } from 'util';
 import { CONN_PARTITION } from '../../platform/conn/node/connStart.js';
-import { ConnEvent, ConnPage, ConnRequest, IConnChat, IConnCode, IConnColors, IConnOpen, IConnPlacement, IConnRewrite } from '../../platform/conn/common/conn.js';
+import { ConnEvent, ConnPage, ConnRequest, IConnChat, IConnCode, IConnColors, IConnOpen, IConnPlacement, IConnRewrite, IConnTrust } from '../../platform/conn/common/conn.js';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
 import { DeferredPromise, timeout } from '../../base/common/async.js';
 import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
@@ -190,6 +190,9 @@ export class ConnAgentView extends Disposable {
 	private readonly colors = new WeakMap<Electron.BrowserWindow, IConnColors>();
 	private agentColors: IConnColors | undefined;
 	private paintAgent: ((css: string | undefined) => Promise<void>) | undefined;
+	/** The editor windows asking whether to trust their folder, and what Conn last said about it. */
+	private readonly trustAsked = new Map<Electron.BrowserWindow, DeferredPromise<{ restricted: boolean }>>();
+	private readonly trusted = new WeakMap<ConnPanel, string>();
 	private readonly rewriter = new ConnRewriter();
 	private readonly edits = new ConnEdits(chat => this.chats.get(chat)?.folder, path => this.tellEditors(ConnEvent.Editing, path), edited => this.tellEditors(ConnEvent.Edited, edited));
 
@@ -239,6 +242,8 @@ export class ConnAgentView extends Disposable {
 				return { error: error.message };
 			}
 		});
+
+		handle(ConnRequest.Trust, async (event, trust: IConnTrust) => this.trust(windowOf(event), trust).catch(error => { this.logService.error('[conn] could not trust a folder', error); return error.message; }));
 
 		lifecycleMainService.keepRunning = () => this.staysWithoutEditor();
 		lifecycleMainService.comeBack = () => this.comeBack();
@@ -477,6 +482,7 @@ export class ConnAgentView extends Disposable {
 		}
 		if (page === ConnPage.Chat) {
 			this.addCode(host);
+			this.tellTrust(panel);
 		}
 	}
 
@@ -489,6 +495,42 @@ export class ConnAgentView extends Disposable {
 		panel.send('project:changed', this.forPanel(panel, 'project:changed', await this.ask('project:info')));
 		if (panel.page === ConnPage.Chat) {
 			panel.run('window.connChat.newChat()');
+			this.tellTrust(panel);
+		}
+	}
+
+	/** What a person said in the editor about its folder, for the agents. */
+	private async trust(host: Electron.BrowserWindow | undefined, { folder, trusted, parent }: IConnTrust): Promise<string | undefined> {
+		const asked = host && this.trustAsked.get(host);
+		if (host) {
+			this.trustAsked.delete(host);
+		}
+		if (trusted || !asked) {
+			await this.start(folder);
+			await this.openFolder(folder);
+			const failed = trusted
+				? await this.ask<{ error?: string }>('trust:grant', { project: folder, parent: !!parent })
+				: await this.ask<{ error?: string }>('trust:revoke', { dir: await fs.realpath(folder).catch(() => folder) });
+			if (failed.error) {
+				asked?.complete({ restricted: false });
+				return failed.error;
+			}
+		}
+		asked?.complete({ restricted: !trusted });
+		return undefined;
+	}
+
+	/** Tells an editor when Conn trusts its folder, and when it stops to. An editor that already trusts one Conn does not is left alone. */
+	private async tellTrust(panel: ConnPanel): Promise<void> {
+		const { folder } = panel;
+		if (!folder || panel.page !== ConnPage.Chat) {
+			return;
+		}
+		const { trusted } = await this.ask<{ trusted: boolean }>('trust:state', { project: folder });
+		const before = this.trusted.get(panel);
+		if (trusted ? before !== folder : before === folder) {
+			this.trusted.set(panel, trusted ? folder : '');
+			panel.host.webContents.send(ConnEvent.Trust, { folder, trusted } satisfies IConnTrust);
 		}
 	}
 
@@ -600,6 +642,9 @@ export class ConnAgentView extends Disposable {
 				tours: { off: true }
 			};
 		}
+		if (channel === 'trust:notice') {
+			return panel.page === ConnPage.Chat ? { ...value, inEditor: true } : null;
+		}
 		if (channel === 'teammates:list') {
 			return [];
 		}
@@ -651,6 +696,12 @@ export class ConnAgentView extends Disposable {
 			this.chats.set(arg.chat, { ...this.chats.get(arg.chat), panel, ...(arg.project && { folder: arg.project }) });
 		}
 		if (panel && this.agent) {
+			if (channel === 'trust:ask') {
+				const asked = this.trustAsked.get(panel.host) ?? new DeferredPromise();
+				this.trustAsked.set(panel.host, asked);
+				panel.host.webContents.send(ConnEvent.AskTrust, arg);
+				return asked.p;
+			}
 			if (channel === 'win:state') {
 				return { maximized: false, fullScreen: false };
 			}
@@ -729,6 +780,9 @@ export class ConnAgentView extends Disposable {
 			send(payload);
 			if (typeof chat !== 'string' && FOR_PANELS.test(channel)) {
 				this.pages().forEach(panel => panel.send(channel, this.forPanel(panel, channel, payload)));
+				if (channel === 'trust:changed') {
+					this.pages().forEach(panel => this.tellTrust(panel));
+				}
 			}
 			return;
 		}

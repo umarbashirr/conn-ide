@@ -72,6 +72,25 @@ export interface IConnCode {
 	readonly unsaved?: boolean;
 }
 
+/** A folder nobody has trusted yet, and what stays off for that. The words are Conn's, the names in them the folder's. */
+export interface IConnTrustNotice {
+	readonly dir: string;
+	readonly items: readonly string[];
+	/** An agent that does not start there at all until it is trusted. */
+	readonly runsAnyway?: string | null;
+	/** The same, word for word. */
+	readonly exactly: readonly { readonly label: string; readonly lines: readonly string[]; readonly more: number }[];
+	/** The folder it is in, if that one could be meant too. */
+	readonly parent?: string | null;
+}
+
+/** Whether a folder is trusted, and with `parent` every folder beside it. */
+export interface IConnTrust {
+	readonly folder: string;
+	readonly trusted: boolean;
+	readonly parent?: boolean;
+}
+
 /** A chat that was had before, for the list of them. */
 export interface IConnChat {
 	readonly id: string;
@@ -118,6 +137,8 @@ export const enum ConnRequest {
 	Code = 'vscode:connCode',
 	/** Goes on with this window's chat in the agent window. Answers with why not, if it cannot. */
 	MoveChat = 'vscode:connMoveChat',
+	/** Carries the IConnTrust a person gave in the editor, and answers with why Conn did not take it on, if so. */
+	Trust = 'vscode:connSayTrust',
 	/** Takes an IConnRewrite, answers with `{ lines }` or `{ error }`. */
 	Rewrite = 'vscode:connRewrite'
 }
@@ -148,6 +169,10 @@ export const enum ConnEvent {
 	Browse = 'vscode:connBrowse',
 	/** A command in the chat is to be run. Carries it. */
 	Run = 'vscode:connRun',
+	/** The chat's folder is to be asked about. Carries an IConnTrustNotice, and ConnRequest.Trust is the answer. */
+	AskTrust = 'vscode:connAskTrust',
+	/** What Conn knows about the window's folder. Carries an IConnTrust. */
+	Trust = 'vscode:connTrust',
 	/** Something was clicked in the chat that only the agent window has room for. */
 	Move = 'vscode:connMove'
 }

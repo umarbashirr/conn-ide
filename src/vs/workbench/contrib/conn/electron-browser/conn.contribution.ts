@@ -48,6 +48,7 @@ import { ConnRewriteController } from './connRewrite.js';
 import { CONN_CONTAINER_ID, CONN_VIEW_ID, IConnService } from './connService.js';
 import { CONN_SETTINGS_ID } from './connSettings.js';
 import { ConnSurface } from './connSurface.js';
+import './connTrust.js';
 
 const SWITCH_ID = 'conn.switchMode';
 const category = localize2('conn', "Conn");

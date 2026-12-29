@@ -11,6 +11,7 @@ import { ILayoutService } from '../../../../platform/layout/browser/layoutServic
 import { ILogService } from '../../../../platform/log/common/log.js';
 import Severity from '../../../../base/common/severity.js';
 import { Dialog, DialogContentsAlignment, IDialogResult } from '../../../../base/browser/ui/dialog/dialog.js';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
@@ -141,11 +142,13 @@ export class BrowserDialogHandler extends AbstractDialogHandler {
 
 		dialogDisposables.add(dialog);
 
+		// Conn: a dialog that is dismissed has to answer, or the ones that wait for it never show.
+		const dismissed = new DeferredPromise<IDialogResult>();
 		if (token) {
-			dialogDisposables.add(token.onCancellationRequested(() => dialogDisposables.dispose()));
+			dialogDisposables.add(token.onCancellationRequested(() => dismissed.complete({ button: cancelId ?? 0 })));
 		}
 
-		const result = await dialog.show();
+		const result = token?.isCancellationRequested ? { button: cancelId ?? 0 } : await Promise.race([dialog.show(), dismissed.p]);
 		dialogDisposables.dispose();
 
 		return result;

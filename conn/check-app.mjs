@@ -111,6 +111,8 @@ const command = (...args) => {
 	const cli = { ...env, ...(platform === 'linux' && { ELECTRON_RUN_AS_NODE: '1' }) }; delete cli.CONN_CWD;
 	execFileSync(file, [...first, ...args], { env: cli, timeout: 30000 });
 };
+// Something in the folder that would run, so that it is asked about.
+fs.writeFileSync(path.join(shop, '.mcp.json'), JSON.stringify({ mcpServers: { shop: { command: 'true' } } }));
 await check('named a folder, it starts as an editor on that', async () => {
 	const from = Date.now();
 	app = await launch();
@@ -119,10 +121,15 @@ await check('named a folder, it starts as an editor on that', async () => {
 	return `${Date.now() - from}ms`;
 });
 if (page) {
-	await check('a terminal of the editor\'s runs', async () => {
+	const question = page.locator('.monaco-dialog-box');
+	await check('it asks in the middle of the window whether the folder is trusted, and Conn knows', async () => {
+		await question.getByText('Do you trust the files in shop?').waitFor({ timeout: 60000 });
+		await page.waitForTimeout(500); picture('trust');
+		await question.locator('.monaco-button', { hasText: 'Trust Folder' }).click();
+		await until(() => read(path.join(os.homedir(), '.conn/trusted-folders.json')).includes('shop'), 'Conn to know', 15000);
+	});
+	await check('a terminal of the editor\'s runs, with no second question', async () => {
 		await page.bringToFront(); await page.keyboard.press('Control+Backquote');
-		// Asked once for a folder, before the first thing runs in it.
-		await page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Trust Folder' }).click();
 		await page.locator('.xterm-helper-textarea').first().waitFor({ state: 'attached' });
 		await runs(page, '.xterm-helper-textarea', 'ran-editor.txt');
 	});
