@@ -97,10 +97,11 @@ if (now) {
 	});
 	await check('a terminal of the editor\'s runs', async () => {
 		await page.bringToFront(); await page.keyboard.press('Control+Backquote');
+		await page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Trust Folder' }).click();
 		await page.locator('.xterm-helper-textarea').first().waitFor({ state: 'attached' });
 		// What is typed before the shell is there gets lost, and nothing in the page says when it is.
 		await until(async () => {
-			await page.keyboard.type(`echo ran > ${at('ran.txt')}\n`); await new Promise((r) => setTimeout(r, 700));
+			await page.locator('.xterm-helper-textarea').first().focus(); await page.keyboard.type(`echo ran > ${at('ran.txt')}\n`); await new Promise((r) => setTimeout(r, 700));
 			return fs.existsSync(at('ran.txt')) && fs.readFileSync(at('ran.txt'), 'utf8') === 'ran\n';
 		}, 'the command', 10000);
 	});

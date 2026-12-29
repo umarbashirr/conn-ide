@@ -124,6 +124,8 @@ if (app) {
 			await page.keyboard.press(`${mod}+Shift+P`);
 			await page.locator('.quick-input-widget input').first().fill('>Terminal: Create New Terminal');
 			await page.locator('.quick-input-list .monaco-list-row', { hasText: 'Create New Terminal' }).first().waitFor(); await page.keyboard.press('Enter');
+			// Asked once for a folder, before the first thing runs in it.
+			await page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Trust Folder' }).click();
 			await page.locator('.xterm-helper-textarea').first().waitFor({ state: 'attached' });
 			await runs(page, '.xterm-helper-textarea', 'ran-editor.txt');
 		});
