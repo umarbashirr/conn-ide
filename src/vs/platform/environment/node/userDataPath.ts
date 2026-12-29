@@ -97,6 +97,9 @@ export function getDefaultUserDataPath(productName: string): string {
 			break;
 		case 'linux':
 			appDataPath = process.env['XDG_CONFIG_HOME'] || join(homedir(), '.config');
+			if (productName === 'Conn') {
+				productName = 'conn'; // where Conn has always kept its data
+			}
 			break;
 		default:
 			throw new Error('Platform not supported');

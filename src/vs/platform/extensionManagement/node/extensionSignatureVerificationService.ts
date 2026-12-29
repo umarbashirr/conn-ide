@@ -3,11 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { createPublicKey, verify as verifySignature } from 'crypto';
+import { promises as fs } from 'fs';
+import { CancellationToken } from '../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../base/common/errors.js';
 import { isDefined } from '../../../base/common/types.js';
+import { buffer } from '../../../base/node/zip.js';
 import { TargetPlatform } from '../../extensions/common/extensions.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
-import { ILogService, LogLevel } from '../../log/common/log.js';
+import { ILogService } from '../../log/common/log.js';
+import { IProductService } from '../../product/common/productService.js';
+import { asText, IRequestService } from '../../request/common/request.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { ExtensionSignatureVerificationCode } from '../common/extensionManagement.js';
 
@@ -29,13 +35,10 @@ export interface IExtensionSignatureVerificationService {
 	 * @param version The extension version.
 	 * @param vsixFilePath The extension file path.
 	 * @param signatureArchiveFilePath The signature archive file path.
+	 * @param targetPlatform The system the file is for, as the registry lists it.
 	 * @returns returns the verification result or undefined if the verification was not executed.
 	 */
-	verify(extensionId: string, version: string, vsixFilePath: string, signatureArchiveFilePath: string, clientTargetPlatform?: TargetPlatform): Promise<IExtensionSignatureVerificationResult | undefined>;
-}
-
-declare namespace vsceSign {
-	export function verify(vsixFilePath: string, signatureArchiveFilePath: string, verbose: boolean): Promise<ExtensionSignatureVerificationResult>;
+	verify(extensionId: string, version: string, vsixFilePath: string, signatureArchiveFilePath: string, targetPlatform: TargetPlatform, clientTargetPlatform?: TargetPlatform): Promise<IExtensionSignatureVerificationResult | undefined>;
 }
 
 /**
@@ -51,43 +54,30 @@ export interface ExtensionSignatureVerificationResult {
 export class ExtensionSignatureVerificationService implements IExtensionSignatureVerificationService {
 	declare readonly _serviceBrand: undefined;
 
-	private moduleLoadingPromise: Promise<typeof vsceSign> | undefined;
-
 	constructor(
 		@ILogService private readonly logService: ILogService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@IProductService private readonly productService: IProductService,
+		@IRequestService private readonly requestService: IRequestService,
 	) { }
 
-	private vsceSign(): Promise<typeof vsceSign> {
-		if (!this.moduleLoadingPromise) {
-			this.moduleLoadingPromise = this.resolveVsceSign();
-		}
-
-		return this.moduleLoadingPromise;
+	// Microsoft's checker is not ours to ship and knows only Microsoft's marketplace. Open VSX signs the whole
+	// file itself. Its key comes from the registry, the file from another host, so that host cannot swap the file.
+	private async check(extensionId: string, version: string, vsixFilePath: string, signatureArchiveFilePath: string, targetPlatform: TargetPlatform): Promise<ExtensionSignatureVerificationResult> {
+		const [publisher, name] = extensionId.split('.');
+		const url = new URL(`/vscode/asset/${publisher}/${name}/${version}/Microsoft.VisualStudio.Services.PublicKey?targetPlatform=${targetPlatform}`, this.productService.extensionsGallery?.serviceUrl).toString();
+		const key = await asText(await this.requestService.request({ type: 'GET', url, callSite: 'extensionSignatureVerificationService.check' }, CancellationToken.None));
+		const signed = verifySignature(null, await fs.readFile(vsixFilePath), createPublicKey(key ?? ''), await buffer(signatureArchiveFilePath, '.signature.sig'));
+		return { code: signed ? ExtensionSignatureVerificationCode.Success : ExtensionSignatureVerificationCode.SignatureIsInvalid, didExecute: true };
 	}
 
-	private async resolveVsceSign(): Promise<typeof vsceSign> {
-		const mod = '@vscode/vsce-sign';
-		return import(mod);
-	}
-
-	public async verify(extensionId: string, version: string, vsixFilePath: string, signatureArchiveFilePath: string, clientTargetPlatform?: TargetPlatform): Promise<IExtensionSignatureVerificationResult | undefined> {
-		let module: typeof vsceSign;
-
-		try {
-			module = await this.vsceSign();
-		} catch (error) {
-			this.logService.error('Could not load vsce-sign module', getErrorMessage(error));
-			this.logService.info(`Extension signature verification is not done: ${extensionId}`);
-			return undefined;
-		}
-
+	public async verify(extensionId: string, version: string, vsixFilePath: string, signatureArchiveFilePath: string, targetPlatform: TargetPlatform, clientTargetPlatform?: TargetPlatform): Promise<IExtensionSignatureVerificationResult | undefined> {
 		const startTime = new Date().getTime();
 		let result: ExtensionSignatureVerificationResult;
 
 		try {
 			this.logService.trace(`Verifying extension signature for ${extensionId}...`);
-			result = await module.verify(vsixFilePath, signatureArchiveFilePath, this.logService.getLevel() === LogLevel.Trace);
+			result = await this.check(extensionId, version, vsixFilePath, signatureArchiveFilePath, targetPlatform);
 		} catch (e) {
 			result = {
 				code: ExtensionSignatureVerificationCode.UnknownError,

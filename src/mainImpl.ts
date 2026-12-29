@@ -19,6 +19,7 @@ import { resolveNLSConfiguration } from './vs/base/node/nls.js';
 import { getUNCHost, addUNCHostToAllowlist } from './vs/base/node/unc.js';
 import { INLSConfiguration } from './vs/nls.js';
 import { NativeParsedArgs } from './vs/platform/environment/common/argv.js';
+import { folderFromConn, takeOver } from './vs/platform/conn/node/connStart.js';
 
 perf.mark('code/didStartMain');
 
@@ -65,6 +66,10 @@ if (process.platform === 'win32') {
 	}
 }
 app.setPath('userData', userDataPath);
+if (!process.env['VSCODE_DEV']) {
+	takeOver(app, userDataPath);
+	folderFromConn(process.argv, process.env, args._.length > 0);
+}
 perf.mark('code/didGetUserDataPath');
 
 if (process.platform === 'linux') {

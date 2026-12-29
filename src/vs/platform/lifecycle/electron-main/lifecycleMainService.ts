@@ -109,6 +109,16 @@ export interface ILifecycleMainService {
 	phase: LifecycleMainPhase;
 
 	/**
+	 * Asked when the last window has closed. With `true` the application runs on without one.
+	 */
+	keepRunning?: () => boolean;
+
+	/**
+	 * Asked when the application is started again with nothing to open. With `true` a window came forward.
+	 */
+	comeBack?: () => boolean;
+
+	/**
 	 * An event that fires when the application is about to shutdown before any window is closed.
 	 * The shutdown can still be prevented by any window that vetos this event.
 	 */
@@ -245,6 +255,9 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 	private _phase = LifecycleMainPhase.Starting;
 	get phase(): LifecycleMainPhase { return this._phase; }
 
+	keepRunning?: () => boolean;
+	comeBack?: () => boolean;
+
 	private readonly windowToCloseRequest = new Set<number>();
 	private oneTimeListenerTokenGenerator = 0;
 	private windowCounter = 0;
@@ -313,7 +326,7 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 
 			// Windows/Linux: we quit when all windows have closed
 			// Mac: we only quit when quit was requested
-			if (this._quitRequested || !isMacintosh) {
+			if (this._quitRequested || (!isMacintosh && !this.keepRunning?.())) {
 				electron.app.quit();
 			}
 		};
@@ -477,7 +490,7 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 			// if there are no more code windows opened, fire the onWillShutdown event, unless
 			// we are on macOS where it is perfectly fine to close the last window and
 			// the application continues running (unless quit was actually requested)
-			if (this.windowCounter === 0 && (!isMacintosh || this._quitRequested)) {
+			if (this.windowCounter === 0 && (this._quitRequested || (!isMacintosh && !this.keepRunning?.()))) {
 				this.fireOnWillShutdown(ShutdownReason.QUIT);
 			}
 		}));

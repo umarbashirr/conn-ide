@@ -276,3 +276,6 @@ koffi/**
 # in websocket's browser.js inside a try/catch with a globalThis fallback,
 # so it is unnecessary in the browsers/runtimes VS Code supports.
 es5-ext/**
+
+# Conn has VS Code's agent host off, which alone uses GitHub's library. Its terms are not an open source license.
+@vscode/copilot-api/**

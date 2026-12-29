@@ -341,6 +341,9 @@ export class ViewContainerModel extends Disposable implements IViewContainerMode
 		this._register(this.viewDescriptorsState.onDidChangeStoredState(items => this.updateVisibility(items)));
 
 		this.updateContainerInfo();
+		if (viewContainer.onDidChangeTitle) {
+			this._register(viewContainer.onDidChangeTitle(() => this.updateContainerInfo()));
+		}
 	}
 
 	private updateContainerInfo(): void {

@@ -69,19 +69,24 @@ export const check = async (name, fn) => {
 export const expect = (ok, why) => { if (!ok) { throw new Error(why); } };
 
 export const app = await _electron.launch({
-	executablePath: path.join(root, 'conn/run.sh'), cwd: root, env: { ...env, CONN_APP_ROOT: connRoot }, timeout: 60000, chromiumSandbox: true,
+	executablePath: process.env.CONN_BUILT ?? path.join(root, 'conn/run.sh'), cwd: root, env: { ...env, ...(!process.env.CONN_BUILT && { CONN_APP_ROOT: connRoot }) }, timeout: 60000, chromiumSandbox: true,
 	args: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-release-notes', '--password-store=basic', `--user-data-dir=${at('data')}`, `--extensions-dir=${at('ext')}`],
 });
 app.process().stdout.on('data', (d) => { log += d; }); app.process().stderr.on('data', (d) => { log += d; });
 export const errors = [];
 // The screen itself: a page's own screenshot is cut short by Conn's zoom, and leaves out its browser.
 export const screen = async (name) => { await new Promise((r) => setTimeout(r, 400)); execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'x11grab', '-video_size', '1600x1000', '-i', process.env.DISPLAY, '-frames:v', '1', path.join(shots, `${name}.png`)]); };
-// Conn's view in the editor window, and the window's own size.
-export const placed = () => app.evaluate(({ BrowserWindow, View, WebContentsView }) => {
+// The chat's view in the editor window, or the one of the settings, and the window's own size.
+export const placed = (what = 'chat') => app.evaluate(({ BrowserWindow }, what) => {
 	const host = BrowserWindow.getAllWindows().find((w) => /workbench/.test(w.webContents.getURL()));
-	const view = host.contentView.children.find((v) => v instanceof View && !(v instanceof WebContentsView));
+	const view = host.contentView.children.find((v) => v.webContents?.getURL().includes(`build/renderer/index.html?${what}`));
 	const [width, height] = host.getContentSize();
-	return { width, height, visible: !!view?.getVisible(), at: view?.getBounds() ?? { x: 0, y: 0, width: 0, height: 0 } };
+	return { width, height, made: !!view, visible: !!view?.getVisible(), at: view?.getBounds() ?? { x: 0, y: 0, width: 0, height: 0 } };
+}, what);
+// Whether the agent window shows, and has the keyboard.
+export const agentWindow = () => app.evaluate(({ BrowserWindow }) => {
+	const w = BrowserWindow.getAllWindows().find((w) => /build\/renderer\/index\.html/.test(w.webContents.getURL()));
+	return { made: !!w, visible: !!w?.isVisible(), focused: !!w?.isFocused() };
 });
 
 /** Runs the checks, then ends everything they started. */
@@ -113,19 +118,40 @@ export const command = async (text) => {
 	await page.keyboard.press('Enter');
 };
 /** Says something in Conn's chat. Lines of the stand-in API's script are done. */
-export const ask = async (text) => {
-	await agent.locator('#composer [contenteditable="true"]').click();
-	await agent.keyboard.insertText(text);
-	await agent.keyboard.press('Enter');
+export const ask = async (text, at = agent) => {
+	await at.locator('#composer [contenteditable="true"]').click();
+	await at.keyboard.insertText(text);
+	await at.keyboard.press('Enter');
 };
 
-/** Conn's page, once it is up. */
+/** Presses a key as a keyboard does, in the page of Conn's whose `connIde` has this. Playwright's own do not reach the editor. */
+export const press = (has, keyCode, modifiers) => app.evaluate(async ({ webContents }, { has, keyCode, modifiers }) => {
+	for (const contents of webContents.getAllWebContents().filter((c) => /build\/renderer\/index\.html/.test(c.getURL()))) {
+		if (await contents.executeJavaScript(`!!window.connIde.${has}`)) { contents.focus(); contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers }); }
+	}
+}, { has, keyCode, modifiers });
+
+const connPage = async (has, what) => {
+	const found = await until(async () => {
+		for (const p of app.context().pages().filter((p) => /build\/renderer\/index\.html/.test(p.url()))) {
+			if (await p.evaluate((has) => !!window.connChat && !!window.connIde?.[has], has).catch(() => false)) { return p; }
+		}
+	}, what, 30000);
+	found.on('pageerror', (e) => errors.push(e.message));
+	found.setDefaultTimeout(15000);
+	return found;
+};
+/** The page of the chat beside the code, once it is up. `ask` is for this one. */
 export const conn = async () => {
-	agent = await until(() => app.context().pages().find((w) => /build\/renderer\/index\.html/.test(w.url())), 'Conn', 30000);
-	agent.on('pageerror', (e) => errors.push(e.message));
-	agent.setDefaultTimeout(15000);
-	await agent.waitForFunction(() => !!window.connChat);
-	await agent.evaluate(() => document.querySelector('#boot')?.remove());
+	agent = await connPage('chat', 'the chat');
 	await agent.locator('#composer [contenteditable="true"]').waitFor();
 	return agent;
+};
+/** The page of the tab with Conn's settings. */
+export const settingsPage = () => connPage('command', 'the settings');
+/** The page of the agent window. */
+export const whole = async () => {
+	const page = await connPage('toEditor', 'the agent window');
+	await page.evaluate(() => document.querySelector('#boot')?.remove());
+	return page;
 };

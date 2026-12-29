@@ -497,6 +497,8 @@ export class PaneCompositeBar extends Disposable {
 			} else if (ThemeIcon.isThemeIcon(icon)) {
 				classNames = ThemeIcon.asClassNameArray(icon);
 			}
+		} else {
+			classNames = [`composite-${id.replace(/\./g, '-')}`];
 		}
 
 		return { id, name, classNames, iconUrl, keybindingId };

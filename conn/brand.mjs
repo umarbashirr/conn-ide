@@ -1,9 +1,8 @@
 // Makes product.json and the artwork Conn's. Safe to run twice; run it again
 // after an upstream merge:  node conn/brand.mjs [path to the Conn repo]
 //
-// "Conn IDE" and .conn-ide on purpose: the Conn people already have keeps its
-// chats in ~/.config/conn and ~/.conn, and this app must not open them until
-// the release that moves them over.
+// The names are those of the Conn app this one replaces, so that it installs over
+// that and finds its data. .conn-ide is only for the editor's own extensions.
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -14,27 +13,27 @@ const at = (p) => path.join(root, p);
 
 const product = JSON.parse(fs.readFileSync(at('product.json'), 'utf8'));
 Object.assign(product, {
-	nameShort: 'Conn IDE',
-	nameLong: 'Conn IDE',
-	applicationName: 'conn-ide',
+	nameShort: 'Conn',
+	nameLong: 'Conn',
+	applicationName: 'conn',
 	dataFolderName: '.conn-ide',
 	sharedDataFolderName: '.conn-ide-shared',
-	urlProtocol: 'conn-ide',
+	urlProtocol: 'conn',
 	licenseUrl: 'https://github.com/umarbashirr/Conn/blob/main/LICENSE',
 	reportIssueUrl: 'https://github.com/umarbashirr/Conn/issues/new',
 	serverLicenseUrl: 'https://github.com/umarbashirr/Conn/blob/main/LICENSE',
 	serverApplicationName: 'conn-ide-server',
 	serverDataFolderName: '.conn-ide-server',
 	tunnelApplicationName: 'conn-ide-tunnel',
-	linuxDesktopName: 'dev.conn.ide',
-	linuxIconName: 'conn-ide',
-	darwinBundleIdentifier: 'dev.conn.ide',
-	win32DirName: 'Conn IDE',
-	win32NameVersion: 'Conn IDE',
-	win32RegValueName: 'ConnIDE',
-	win32MutexName: 'connide',
-	win32AppUserModelId: 'Conn.ConnIDE',
-	win32ShellNameShort: 'C&onn IDE',
+	linuxDesktopName: 'conn',
+	linuxIconName: 'conn',
+	darwinBundleIdentifier: 'dev.conn.app',
+	win32DirName: 'Conn',
+	win32NameVersion: 'Conn',
+	win32RegValueName: 'Conn',
+	win32MutexName: 'conn',
+	win32AppUserModelId: 'dev.conn.app',
+	win32ShellNameShort: 'C&onn',
 	win32TunnelServiceMutex: 'connide-tunnelservice',
 	win32TunnelMutex: 'connide-tunnel',
 	win32x64AppId: '{{7C8D0A43-6E0B-4C0E-9B1E-2F5B8C1D7A61}',

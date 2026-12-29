@@ -38,7 +38,7 @@ let page;
 const started = Date.now();
 // Through the launcher people use, with Chromium's sandbox on: skipping either hid a crash at start.
 const app = await _electron.launch({
-	executablePath: path.join(root, 'conn/run.sh'), cwd: root, env, timeout: 60000, chromiumSandbox: true,
+	executablePath: process.env.CONN_BUILT ?? path.join(root, 'conn/run.sh'), cwd: root, env, timeout: 60000, chromiumSandbox: true,
 	args: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-release-notes', '--password-store=basic', `--user-data-dir=${at('data')}`, `--extensions-dir=${at('ext')}`, `--log-net-log=${netlog}`],
 });
 const errors = [];
@@ -74,7 +74,7 @@ try {
 	await check('is called Conn', async () => {
 		// Not app.getName(): run from source, that is package.json's name.
 		const title = await page.title();
-		expect(/Conn IDE/.test(title) && !/Visual Studio|Code - OSS/.test(title), title);
+		expect(/\bConn\b/.test(title) && !/Visual Studio|Code - OSS/.test(title), title);
 		return title;
 	});
 	await check('wears the Conn theme', async () => {
@@ -90,7 +90,7 @@ try {
 	});
 	await check('shows no Copilot', async () => {
 		await page.waitForTimeout(3000);
-		const seen = await page.evaluate(() => [...document.querySelectorAll('[aria-label], .label-name, .pane-header')].filter((e) => e.getClientRects().length).map((e) => `${e.getAttribute('aria-label') ?? ''} ${e.textContent}`.trim().slice(0, 90)).filter((t) => /copilot|\bchat\b|agents? window|sign in to use ai/i.test(t)));
+		const seen = await page.evaluate(() => [...document.querySelectorAll('[aria-label], .label-name, .pane-header')].filter((e) => e.getClientRects().length).map((e) => `${e.getAttribute('aria-label') ?? ''} ${e.textContent}`.trim().slice(0, 90)).filter((t) => /copilot|\bchat\b|agents? window|sign in to use ai/i.test(t) && !/^(Active View Switcher )?(New Chat|Conn)\b|Conn Chat/.test(t)));
 		expect(!seen.length, [...new Set(seen)].join(' | '));
 	});
 	await check('says so when Conn itself is missing', async () => { await page.locator('.part.auxiliarybar .conn-message', { hasText: 'Conn did not start' }).waitFor(); });

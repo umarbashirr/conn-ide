@@ -801,14 +801,14 @@ export class CodeApplication extends Disposable {
 		mark('code/didSetupProtocolUrlHandlers');
 
 		// Conn: the agent view, which starts when it is first opened
-		this._register(appInstantiationService.createInstance(ConnAgentView));
+		const connAgentView = this._register(appInstantiationService.createInstance(ConnAgentView));
 
 		// Signal phase: ready - before opening first window
 		this.lifecycleMainService.phase = LifecycleMainPhase.Ready;
 
 		// Open Windows
 		mark('code/willOpenFirstWindow');
-		const windows = await appInstantiationService.invokeFunction(accessor => this.openFirstWindow(accessor, initialProtocolUrls));
+		const windows = await appInstantiationService.invokeFunction(accessor => this.openFirstWindow(accessor, initialProtocolUrls, connAgentView));
 		mark('code/didOpenFirstWindow');
 
 		// Signal phase: after window open
@@ -1562,12 +1562,24 @@ export class CodeApplication extends Disposable {
 		mainProcessElectronServer.registerChannel(ipcUtilityProcessWorkerChannelName, utilityProcessWorkerChannel);
 	}
 
-	private async openFirstWindow(accessor: ServicesAccessor, initialProtocolUrls: IInitialProtocolUrls | undefined): Promise<ICodeWindow[]> {
+	private async openFirstWindow(accessor: ServicesAccessor, initialProtocolUrls: IInitialProtocolUrls | undefined, connAgentView: ConnAgentView): Promise<ICodeWindow[]> {
 		const windowsMainService = this.windowsMainService = accessor.get(IWindowsMainService);
 		this.auxiliaryWindowsMainService = accessor.get(IAuxiliaryWindowsMainService);
 
 		const context = isLaunchedFromCli(process.env) ? OpenContext.CLI : OpenContext.DESKTOP;
 		const args = this.environmentMainService.args;
+
+		// Conn: started with the computer, for its routines and the phone, it waits without a window
+		if (process.argv.includes('--background')) {
+			connAgentView.startHidden();
+			return [];
+		}
+
+		// Conn: with nothing named to open, the windows there were, of which the agent window is one
+		const named = args._.length || args['folder-uri'] || args['file-uri'] || args['new-window'] || args['agents'] || args.extensionDevelopmentPath || args.remote || initialProtocolUrls || (<{ macOpenFiles?: string[] }>global).macOpenFiles?.length;
+		if (!named && !connAgentView.restore()) {
+			return [];
+		}
 
 		// Handle agents window first based on context
 		if (args['agents']) {

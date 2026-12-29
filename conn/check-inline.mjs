@@ -1,6 +1,7 @@
-// The inline edit on Ctrl+K, and what a click in the docked chat opens.
+// The inline edit on Ctrl+K, and what a click in the chat opens.
 //   . conn/dev-env.sh; xvfb-run -a -s "-screen 0 1600x1000x24" node conn/check-inline.mjs [folder for screenshots]
-import { ask, check, conn, errors, expect, placed, run, screen, until } from './lib.mjs';
+import path from 'node:path';
+import { ask, check, conn, errors, expect, project, read, run, screen, until } from './lib.mjs';
 
 await run(async (page) => {
 	await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'index.html' }).dblclick({ timeout: 30000 });
@@ -51,10 +52,16 @@ await run(async (page) => {
 		await tab('server.mjs').waitFor();
 		await page.locator('.statusbar-item', { hasText: 'Ln 3,' }).waitFor();
 	});
-	await check('a link gives Conn the window, for its browser', async () => {
+	await check('a link opens in the editor\'s browser', async () => {
 		await ask('say: See [the page](http://127.0.0.1:9/).');
 		await agent.locator('a[href^="http://127.0.0.1:9"]').last().click();
-		await until(async () => { const p = await placed(); return p.visible && p.at.width === p.width; }, 'Agent mode');
+		await page.locator('.tab.active', { hasText: '127.0.0.1' }).waitFor();
+	});
+	await check('a command in a reply runs in the editor\'s terminal', async () => {
+		// A block as Conn draws one: the stand-in's script has no way to say several lines.
+		await agent.evaluate(() => { const block = document.createElement('div'); block.dataset.slot = 'shell-block'; block.innerHTML = '<pre>echo from-the-chat > ran.txt</pre><button aria-label="Run in terminal" id="check-run">Run</button>'; document.querySelector('#composer').before(block); });
+		await agent.locator('#check-run').click();
+		await until(() => read(path.join(project, 'ran.txt')).includes('from-the-chat'), 'the command');
 	});
 	await check('no errors thrown', async () => { expect(!errors.length, [...new Set(errors)].slice(0, 3).join(' | ')); });
 });

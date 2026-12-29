@@ -8,22 +8,28 @@ import { BaseActionViewItem } from '../../../../base/browser/ui/actionbar/action
 import { Codicon } from '../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../base/common/observable.js';
+import { fromNow } from '../../../../base/common/date.js';
+import { Event } from '../../../../base/common/event.js';
+import { autorun, observableValue } from '../../../../base/common/observable.js';
+import { Schemas } from '../../../../base/common/network.js';
+import { basename } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
 import { EditorAction2 } from '../../../../editor/browser/editorExtensions.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
+import { Range } from '../../../../editor/common/core/range.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
 import { Action2, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { ConnEvent, ConnMode, IConnOpen } from '../../../../platform/conn/common/conn.js';
+import { ConnEvent, ConnPage, IConnOpen } from '../../../../platform/conn/common/conn.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ViewPane } from '../../../browser/parts/views/viewPane.js';
@@ -32,52 +38,65 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { Extensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { EditorsOrder } from '../../../common/editor.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
+import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { VIEWLET_ID as SCM_VIEW_ID } from '../../scm/common/scm.js';
+import { ITerminalService } from '../../terminal/browser/terminal.js';
 import { CONN_REVIEW, IConnReviewService } from './connReview.js';
 import { ConnRewriteController } from './connRewrite.js';
 import { CONN_CONTAINER_ID, CONN_VIEW_ID, IConnService } from './connService.js';
+import { CONN_SETTINGS_ID } from './connSettings.js';
+import { ConnSurface } from './connSurface.js';
 
 const SWITCH_ID = 'conn.switchMode';
 const category = localize2('conn', "Conn");
 
-/** Holds the place of Conn's chat beside the code. */
+/** Holds the place of this window's chat. */
 class ConnChatView extends ViewPane {
 
-	private service: IConnService | undefined;
+	private surface: ConnSurface | undefined;
 
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
-		const service = this.service = this.instantiationService.invokeFunction(accessor => accessor.get(IConnService));
-		service.dock(append(container, $('.conn-surface')));
-		this._register(toDisposable(() => service.dock(undefined)));
-		this._register(this.onDidChangeBodyVisibility(() => service.layout()));
+		const surface = this.surface = this.instantiationService.invokeFunction(accessor => accessor.get(IConnService)).surface(ConnPage.Chat);
+		const element = append(container, $('.conn-surface', { tabindex: -1 }));
+		surface.dock(element);
+		this._register(toDisposable(() => surface.undock(element)));
+		this._register(this.onDidChangeBodyVisibility(() => surface.layout()));
+		this._register(this.instantiationService.invokeFunction(accessor => accessor.get(IWorkbenchLayoutService)).hideAuxiliaryBarMaximize());
 	}
 
 	protected override layoutBody(height: number, width: number): void {
 		super.layoutBody(height, width);
-		this.service?.layout();
+		this.surface?.layout();
 	}
 
 	override focus(): void {
 		super.focus();
-		this.service?.passFocus();
+		this.surface?.passFocus();
 	}
 }
 
-const title = localize2('conn.chat', "Conn");
+const NEW_CHAT = localize('conn.chat.new', "New Chat");
+const LONGEST_TITLE = 32;
+const chatTitle = observableValue('connChatTitle', NEW_CHAT);
+const name = localize2('conn.chat', "Conn Chat");
+// The tab over the chat has the chat's name.
+const title = { original: name.original, get value() { return chatTitle.get(); } };
 const container = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry).registerViewContainer({
 	id: CONN_CONTAINER_ID,
 	title,
-	icon: Codicon.commentDiscussion,
+	icon: Codicon.comment,
 	ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [CONN_CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
 	storageId: CONN_CONTAINER_ID,
+	onDidChangeTitle: Event.fromObservableLight(chatTitle),
 	order: 0
 }, ViewContainerLocation.AuxiliaryBar, { isDefault: true, doNotRegisterOpenCommand: true });
 
 Registry.as<IViewsRegistry>(Extensions.ViewsRegistry).registerViews([{
 	id: CONN_VIEW_ID,
-	name: title,
+	name,
 	containerIcon: container.icon,
 	ctorDescriptor: new SyncDescriptor(ConnChatView),
 	canToggleVisibility: false,
@@ -88,7 +107,7 @@ registerAction2(class extends Action2 {
 	constructor() {
 		super({
 			id: SWITCH_ID,
-			title: localize2('conn.switchMode', "Switch Between Agent and Editor"),
+			title: localize2('conn.showAgent', "Go to the Agent Window"),
 			category,
 			f1: true,
 			keybinding: { weight: KeybindingWeight.WorkbenchContrib + 1, primary: KeyMod.CtrlCmd | KeyCode.KeyE },
@@ -96,8 +115,45 @@ registerAction2(class extends Action2 {
 		});
 	}
 	run(accessor: ServicesAccessor): void {
+		accessor.get(IConnService).showAgent();
+	}
+});
+
+const IN_CHAT_TITLE = ContextKeyExpr.equals('view', CONN_VIEW_ID);
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: 'conn.newChat', title: localize2('conn.newChat', "New Chat"), icon: Codicon.add, category, f1: true, menu: { id: MenuId.ViewTitle, when: IN_CHAT_TITLE, group: 'navigation', order: 1 } });
+	}
+	run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(IConnService).newChat();
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: 'conn.chats', title: localize2('conn.chats', "Show Past Chats"), icon: Codicon.history, category, f1: true, menu: { id: MenuId.ViewTitle, when: IN_CHAT_TITLE, group: 'navigation', order: 2 } });
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
 		const service = accessor.get(IConnService);
-		service.setMode(service.mode === 'agent' ? 'docked' : 'agent');
+		const items = service.chats().then(chats => chats.map(({ id, title, at, current }) => ({
+			id,
+			label: title,
+			description: current ? localize('conn.chats.current', "On show") : at ? fromNow(at, true) : undefined
+		})));
+		const picked = await accessor.get(IQuickInputService).pick(items, { placeHolder: localize('conn.chats.pick', "Chats in this folder"), matchOnDescription: true });
+		if (picked) {
+			await service.openChat(picked.id);
+		}
+	}
+});
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({ id: 'conn.moveChat', title: localize2('conn.moveChat', "Continue in the Agent Window"), category, f1: true, menu: { id: MenuId.ViewTitle, when: IN_CHAT_TITLE, group: '1_chat' } });
+	}
+	run(accessor: ServicesAccessor): Promise<void> {
+		return accessor.get(IConnService).moveChat();
 	}
 });
 
@@ -202,7 +258,42 @@ registerAction2(class extends EditorAction2 {
 	}
 });
 
-/** The Agent and Editor switch in the title bar. */
+/** More than this the agent reads for itself, when it can. */
+const LONGEST_CODE = 20000;
+
+registerAction2(class extends EditorAction2 {
+	constructor() {
+		super({
+			id: 'conn.addToChat',
+			title: localize2('conn.addToChat', "Add to Chat"),
+			category,
+			f1: true,
+			precondition: EditorContextKeys.editorTextFocus,
+			keybinding: { weight: KeybindingWeight.WorkbenchContrib + 1, primary: KeyMod.CtrlCmd | KeyCode.KeyL, when: EditorContextKeys.editorTextFocus },
+			menu: { id: MenuId.EditorContext, when: EditorContextKeys.hasNonEmptySelection, group: '0_conn' }
+		});
+	}
+	/** Adds the selected lines. With none, it only goes to the chat. */
+	runEditorCommand(accessor: ServicesAccessor, editor: ICodeEditor): Promise<void> {
+		const service = accessor.get(IConnService);
+		const model = editor.getModel();
+		const selections = editor.getSelections()?.filter(selection => !selection.isEmpty()) ?? [];
+		if (!model || !selections.length) {
+			return service.focusChat();
+		}
+		const { uri } = model;
+		const path = uri.scheme === Schemas.file ? uri.fsPath : undefined;
+		const unsaved = !!path && accessor.get(ITextFileService).isDirty(uri);
+		return service.addCode(selections.map(({ startLineNumber: from, endLineNumber, endColumn }) => {
+			// A selection up to the start of a line has nothing of that line.
+			const to = endColumn === 1 ? endLineNumber - 1 : endLineNumber;
+			const code = model.getValueInRange(new Range(from, 1, to, model.getLineMaxColumn(to)));
+			return { name: basename(uri), path, from, to, unsaved, code: path && !unsaved && code.length > LONGEST_CODE ? undefined : code };
+		}));
+	}
+});
+
+/** The Agent and Editor switch in the title bar. Each is a window, and this is the editor's. */
 class ConnSwitch extends BaseActionViewItem {
 
 	constructor(action: ConstructorParameters<typeof BaseActionViewItem>[1], @IConnService private readonly service: IConnService) {
@@ -212,15 +303,17 @@ class ConnSwitch extends BaseActionViewItem {
 	override render(container: HTMLElement): void {
 		super.render(container);
 		const group = append(container, $('.conn-switch', { role: 'radiogroup', 'aria-label': localize('conn.mode', "Conn mode") }));
-		const add = (mode: ConnMode, label: string) => {
-			const button = append(group, $<HTMLButtonElement>('button', { role: 'radio' }, label));
-			this._register(addDisposableListener(button, EventType.CLICK, event => { event.stopPropagation(); this.service.setMode(mode); }));
-			const update = () => button.setAttribute('aria-checked', String(this.service.mode === mode));
-			this._register(this.service.onDidChangeMode(update));
-			update();
+		const add = (label: string, checked: boolean) => {
+			const button = append(group, $<HTMLButtonElement>('button', { role: 'radio', 'aria-checked': String(checked) }, label));
+			this._register(addDisposableListener(button, EventType.CLICK, event => {
+				event.stopPropagation();
+				if (!checked) {
+					this.service.showAgent();
+				}
+			}));
 		};
-		add('agent', localize('conn.agent', "Agent"));
-		add('docked', localize('conn.editor', "Editor"));
+		add(localize('conn.agent', "Agent"), false);
+		add(localize('conn.editor', "Editor"), true);
 	}
 }
 
@@ -230,17 +323,21 @@ class ConnContribution extends Disposable implements IWorkbenchContribution {
 
 	constructor(
 		@IActionViewItemService actionViewItemService: IActionViewItemService,
-		// Here for it to start with the window, which may open in Agent mode.
-		@IConnService _connService: IConnService
+		// Here for it to start with the window.
+		@IConnService connService: IConnService
 	) {
 		super();
+		this._register(connService.onDidChangeTitle(() => {
+			const title = connService.title ?? NEW_CHAT;
+			chatTitle.set(title.length > LONGEST_TITLE ? `${title.slice(0, LONGEST_TITLE).trimEnd()}…` : title, undefined);
+		}));
 		this._register(actionViewItemService.register(MenuId.TitleBarAdjacentCenter, SWITCH_ID, (action, _options, instantiationService) => instantiationService.createInstance(ConnSwitch, action)));
 	}
 }
 
 registerWorkbenchContribution2(ConnContribution.ID, ConnContribution, WorkbenchPhase.BlockStartup);
 
-/** What agents changed, in the status bar, and what is clicked in the docked chat. */
+/** What agents changed, in the status bar, and what is clicked in the chat. */
 class ConnReviewContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.connReview';
@@ -251,7 +348,8 @@ class ConnReviewContribution extends Disposable implements IWorkbenchContributio
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IStatusbarService statusbarService: IStatusbarService,
 		@IEditorService editorService: IEditorService,
-		@ICommandService commandService: ICommandService
+		@ICommandService commandService: ICommandService,
+		@ITerminalService terminalService: ITerminalService
 	) {
 		super();
 
@@ -289,7 +387,15 @@ class ConnReviewContribution extends Disposable implements IWorkbenchContributio
 			editorService.openEditor({ resource: URI.file(path), options: line ? { selection: { startLineNumber: line, startColumn: 1 } } : {} });
 		});
 		listen(ConnEvent.Review, () => commandService.executeCommand(REVIEW_ID));
-		listen(ConnEvent.Widen, () => connService.setMode('agent'));
+		listen(ConnEvent.Move, () => connService.moveChat());
+		listen(ConnEvent.ShowSettings, section => commandService.executeCommand(CONN_SETTINGS_ID, section));
+		listen(ConnEvent.ChooseTheme, () => commandService.executeCommand('workbench.action.selectTheme'));
+		listen(ConnEvent.Browse, url => commandService.executeCommand('workbench.action.browser.open', String(url)));
+		listen(ConnEvent.Run, async command => {
+			const terminal = await terminalService.getActiveOrCreateInstance({ acceptsInput: true });
+			await terminalService.revealTerminal(terminal);
+			await terminal.sendText(String(command).trimEnd(), true);
+		});
 	}
 }
 

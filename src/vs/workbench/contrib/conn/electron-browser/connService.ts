@@ -4,100 +4,86 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/conn.css';
-import { $, append, getDomNodePagePosition, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
-import { getZoomFactor } from '../../../../base/browser/browser.js';
-import { mainWindow } from '../../../../base/browser/window.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
-import { localize } from '../../../../nls.js';
-import { ConnEvent, ConnMode, ConnRequest, IConnBounds, IConnPicture, IConnPlacement } from '../../../../platform/conn/common/conn.js';
+import { ConnEvent, ConnPage, ConnRequest, IConnChat, IConnCode } from '../../../../platform/conn/common/conn.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
-import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
+import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
-import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
+import { IWorkbenchThemeService } from '../../../services/themes/common/workbenchThemeService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
-import { BrowserOverlayManager, BrowserOverlayType } from '../../browserView/electron-browser/overlayManager.js';
+import { connColors } from './connColors.js';
+import { ConnSurface } from './connSurface.js';
 
 export const CONN_CONTAINER_ID = 'workbench.view.conn';
 export const CONN_VIEW_ID = 'workbench.view.conn.chat';
 
-const MODE_KEY = 'conn.mode';
-/** What a notification has to leave of Conn for Conn to make room for it rather than wait behind it. */
-const LEAST_HEIGHT = 240;
+/** Conn's own two themes, which `conn/theme.mjs` writes with the colors of Conn's pages. */
+const OWN_THEMES = new Set(['Conn Dark', 'Conn Light']);
 
 export const IConnService = createDecorator<IConnService>('connService');
 
 export interface IConnService {
 	readonly _serviceBrand: undefined;
 
-	readonly mode: ConnMode;
-	readonly onDidChangeMode: Event<void>;
+	/** The name of the chat on show, once it has one. */
+	readonly title: string | undefined;
+	readonly onDidChangeTitle: Event<void>;
 
-	setMode(mode: ConnMode): void;
-	/** Docked, opens the chat beside the code when it is closed. */
+	/** Goes to the agent window, which has all of Conn in it. */
+	showAgent(): void;
+	/** Goes on with this chat there. */
+	moveChat(): Promise<void>;
+	newChat(): Promise<void>;
+	/** The chats there were in this folder. */
+	chats(): Promise<IConnChat[]>;
+	openChat(id: string): Promise<void>;
+	/** Puts code with what is being written in the chat. */
+	addCode(code: IConnCode[]): Promise<void>;
+	/** Opens the chat beside the code when it is closed. */
 	focusChat(): Promise<void>;
-	/** Gives the keyboard to the chat, as soon as it is on show. */
-	passFocus(): void;
-	/** Where the docked chat goes, for as long as there is a view for it. */
-	dock(element: HTMLElement | undefined): void;
-	/** The docked view moved, or was shown or hidden. */
-	layout(): void;
+	/** Where this window has a page of Conn's. */
+	surface(page: ConnPage): ConnSurface;
 }
 
-/** Keeps the one Conn where this window wants it: under the title bar, or in the docked view. */
 class ConnService extends Disposable implements IConnService {
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangeMode = this._register(new Emitter<void>());
-	readonly onDidChangeMode = this._onDidChangeMode.event;
+	private readonly _onDidChangeTitle = this._register(new Emitter<void>());
+	readonly onDidChangeTitle = this._onDidChangeTitle.event;
 
-	private _mode: ConnMode;
-	get mode() { return this._mode; }
+	private _title: string | undefined;
+	get title() { return this._title; }
 
-	private readonly cover = $('.conn-surface.conn-cover');
-	private readonly overlays = this._register(new BrowserOverlayManager(mainWindow));
-	private docked: HTMLElement | undefined;
+	private readonly surfaces = new Map<ConnPage, ConnSurface>();
 	private ready = false;
-	private pictured = false;
-	private pending = false;
-	private claiming = true;
-	private focusOnceShown = false;
-	private last = '';
 
 	constructor(
-		@IStorageService private readonly storageService: IStorageService,
-		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IViewsService private readonly viewsService: IViewsService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
+		@IWorkbenchThemeService private readonly themeService: IWorkbenchThemeService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@INotificationService private readonly notificationService: INotificationService,
+		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ILifecycleService lifecycleService: ILifecycleService
 	) {
 		super();
 
-		this._mode = storageService.get(MODE_KEY, StorageScope.WORKSPACE) === 'agent' ? 'agent' : 'docked';
-
-		append(layoutService.mainContainer, this.cover);
-		this._register(toDisposable(() => this.cover.remove()));
-		this.updateCover();
-
-		this._register(layoutService.onDidLayoutMainContainer(() => { this.updateCover(); this.layout(); }));
-		this._register(layoutService.onDidChangePartVisibility(() => { this.updateCover(); this.layout(); }));
-		this._register(this.overlays.onDidChangeOverlayState(() => this.layout()));
-		// There is one Conn, and it follows the person to the window they are in.
-		this.listen(ConnEvent.Come, () => { this.claiming = true; this.layout(); });
-		this.listen(ConnEvent.Switch, () => this.setMode(this._mode === 'agent' ? 'docked' : 'agent'));
+		this._register(themeService.onDidColorThemeChange(() => this.paint()));
+		this._register(contextService.onDidChangeWorkspaceFolders(() => this.layout()));
 		this.listen(ConnEvent.Reveal, () => this.focusChat());
-		this.listen(ConnEvent.PutAway, () => this._mode === 'agent' ? this.setMode('docked') : this.viewsService.closeViewContainer(CONN_CONTAINER_ID));
-		this.listen(ConnEvent.Moved, () => { this.last = ''; this.say(localize('conn.elsewhere', "Conn is in another window. Click here to bring it back.")); });
-		this.listen(ConnEvent.Failed, reason => this.say(localize('conn.failed', "Conn did not start: {0}", String(reason))));
+		this.listen(ConnEvent.Title, title => { this._title = String(title || '') || undefined; this._onDidChangeTitle.fire(); });
 
 		// Conn starts once the editor has, so that it does not hold it up.
-		lifecycleService.when(this._mode === 'agent' ? LifecyclePhase.Ready : LifecyclePhase.Restored).then(() => {
+		lifecycleService.when(LifecyclePhase.Restored).then(() => {
 			this.ready = true;
+			this.paint();
 			this.layout();
 		});
 	}
@@ -108,138 +94,63 @@ class ConnService extends Disposable implements IConnService {
 		this._register(toDisposable(() => ipcRenderer.removeListener(event, listener)));
 	}
 
-	setMode(mode: ConnMode): void {
-		if (this._mode === mode) {
-			return;
+	private get folder(): string | undefined {
+		return this.contextService.getWorkspace().folders.find(folder => folder.uri.scheme === Schemas.file)?.uri.fsPath;
+	}
+
+	surface(page: ConnPage): ConnSurface {
+		let surface = this.surfaces.get(page);
+		if (!surface) {
+			surface = this._register(this.instantiationService.createInstance(ConnSurface, page, () => this.ready ? { folder: this.folder } : undefined));
+			this.surfaces.set(page, surface);
 		}
-		this._mode = mode;
-		this.storageService.store(MODE_KEY, mode, StorageScope.WORKSPACE, StorageTarget.MACHINE);
-		this.updateCover();
-		this._onDidChangeMode.fire();
-		this.layout();
-		if (mode === 'agent') {
-			this.focusChat();
-		} else {
-			this.layoutService.focusPart(Parts.EDITOR_PART, mainWindow);
+		return surface;
+	}
+
+	showAgent(): void {
+		ipcRenderer.send(ConnRequest.Agent, this.folder);
+	}
+
+	async moveChat(): Promise<void> {
+		const refused = await ipcRenderer.invoke(ConnRequest.MoveChat) as string | undefined;
+		if (refused) {
+			this.notificationService.info(refused);
 		}
+	}
+
+	async newChat(): Promise<void> {
+		ipcRenderer.send(ConnRequest.NewChat);
+		await this.focusChat();
+	}
+
+	async chats(): Promise<IConnChat[]> {
+		return await ipcRenderer.invoke(ConnRequest.Chats) as IConnChat[];
+	}
+
+	async openChat(id: string): Promise<void> {
+		ipcRenderer.send(ConnRequest.OpenChat, id);
+		await this.focusChat();
+	}
+
+	async addCode(code: IConnCode[]): Promise<void> {
+		ipcRenderer.send(ConnRequest.Code, code);
+		await this.focusChat();
 	}
 
 	async focusChat(): Promise<void> {
-		if (this._mode === 'docked') {
-			await this.viewsService.openView(CONN_VIEW_ID);
-		}
-		this.passFocus();
+		await this.viewsService.openView(CONN_VIEW_ID);
+		this.surface(ConnPage.Chat).passFocus();
 	}
 
-	passFocus(): void {
-		this.focusOnceShown = true;
-		this.layout();
+	private layout(): void {
+		this.surfaces.forEach(surface => surface.layout());
 	}
 
-	dock(element: HTMLElement | undefined): void {
-		this.docked = element;
-		this.layout();
-	}
-
-	layout(): void {
-		if (this.pending) {
-			return;
-		}
-		this.pending = true;
-		scheduleAtNextAnimationFrame(mainWindow, () => {
-			this.pending = false;
-			this.update();
-		});
-	}
-
-	private updateCover(): void {
-		this.cover.style.top = `${this.layoutService.mainContainerOffset.top}px`;
-		this.cover.classList.toggle('visible', this._mode === 'agent');
-		this.layoutService.mainContainer.classList.toggle('conn-agent-mode', this._mode === 'agent');
-	}
-
-	private get surface(): HTMLElement | undefined {
-		return this._mode === 'agent' ? this.cover : this.docked;
-	}
-
-	private update(): void {
-		const surface = this.surface;
-		if (!this.ready || (!surface && !this.last)) {
-			return;
-		}
-
-		let visible = false;
-		let bounds: IConnBounds = { x: 0, y: 0, width: 0, height: 0 };
-		if (surface?.isConnected) {
-			const { left, top, width, height } = getDomNodePagePosition(surface);
-			let room = height;
-			let covered = false;
-			for (const overlay of this.overlays.getOverlappingOverlays(surface)) {
-				const above = overlay.rect.top - top - 8;
-				if (overlay.type === BrowserOverlayType.Notification && above >= LEAST_HEIGHT) {
-					room = Math.min(room, above);
-				} else {
-					covered = true;
-				}
-			}
-			visible = width > 0 && height > 0;
-			if (visible && covered) {
-				// A view of Electron's is over everything the page draws, so a menu needs it gone. Its picture stays.
-				if (!this.pictured) {
-					this.pictured = true;
-					this.showPicture(surface);
-				}
-				return;
-			}
-			const zoom = getZoomFactor(mainWindow);
-			bounds = { x: Math.round(left * zoom), y: Math.round(top * zoom), width: Math.round(width * zoom), height: Math.round(room * zoom) };
-		}
-		this.pictured = false;
-		this.place({ mode: this._mode, bounds, visible });
-	}
-
-	private place(placement: Pick<IConnPlacement, 'mode' | 'bounds' | 'visible'>): void {
-		const key = JSON.stringify(placement);
-		if (key !== this.last || this.claiming) {
-			this.last = key;
-			const folder = this.contextService.getWorkspace().folders.find(folder => folder.uri.scheme === Schemas.file)?.uri.fsPath;
-			ipcRenderer.send(ConnRequest.Place, { ...placement, claim: this.claiming, folder } satisfies IConnPlacement);
-			this.claiming = false;
-		}
-		if (placement.visible && this.focusOnceShown) {
-			this.focusOnceShown = false;
-			ipcRenderer.send(ConnRequest.Focus);
-		}
-	}
-
-	private async showPicture(surface: HTMLElement): Promise<void> {
-		const pictures = await ipcRenderer.invoke(ConnRequest.Picture) as IConnPicture[];
-		if (!this.pictured) {
-			return; // the menu has closed again
-		}
-		const zoom = getZoomFactor(mainWindow);
-		surface.replaceChildren(...await Promise.all(pictures.map(async ({ bounds, url }) => {
-			const image = $<HTMLImageElement>('img.conn-picture');
-			image.src = url;
-			image.style.left = `${bounds.x / zoom}px`;
-			image.style.top = `${bounds.y / zoom}px`;
-			image.style.width = `${bounds.width / zoom}px`;
-			image.style.height = `${bounds.height / zoom}px`;
-			await image.decode().catch(() => { });
-			return image;
-		})));
-		if (this.pictured) {
-			this.place({ mode: this._mode, bounds: { x: 0, y: 0, width: 0, height: 0 }, visible: false });
-		}
-	}
-
-	private say(message: string): void {
-		const surface = this.surface;
-		if (surface) {
-			const element = $('.conn-message');
-			element.textContent = message;
-			element.onclick = () => { this.claiming = true; this.last = ''; this.layout(); };
-			surface.replaceChildren(element);
+	private paint(): void {
+		if (this.ready) {
+			const theme = this.themeService.getColorTheme();
+			const customized = Object.keys(this.configurationService.getValue<object>('workbench.colorCustomizations') ?? {}).length > 0;
+			ipcRenderer.send(ConnRequest.Colors, connColors(theme, OWN_THEMES.has(theme.settingsId) && !customized));
 		}
 	}
 }

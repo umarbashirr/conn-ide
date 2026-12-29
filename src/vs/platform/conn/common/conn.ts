@@ -3,8 +3,11 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/** `agent`: Conn has the window, under the title bar. `docked`: its chat is beside the code. */
-export type ConnMode = 'agent' | 'docked';
+/** The pages of Conn's an editor window has. */
+export const enum ConnPage {
+	Chat = 'chat',
+	Settings = 'settings'
+}
 
 export interface IConnBounds {
 	readonly x: number;
@@ -13,19 +16,23 @@ export interface IConnBounds {
 	readonly height: number;
 }
 
-/** Where an editor window wants Conn. There is one Conn, and the window that claimed it last has it. */
+/** Where an editor window has a page of Conn's, and for which folder. */
 export interface IConnPlacement {
-	readonly mode: ConnMode;
+	readonly page: ConnPage;
 	readonly bounds: IConnBounds;
 	readonly visible: boolean;
-	readonly claim: boolean;
 	readonly folder?: string;
 }
 
-/** A picture of one of Conn's views, where it is within Conn's bounds. */
-export interface IConnPicture {
-	readonly bounds: IConnBounds;
-	readonly url: string;
+/** An editor window's theme, for Conn's pages. */
+export interface IConnColors {
+	readonly dark: boolean;
+	readonly background: string;
+	/** Styles for the chat in this window. */
+	readonly panel: string;
+	/** Styles for the agent window and Conn's settings, and the color behind it. None when Conn has those colors itself. */
+	readonly agent?: string;
+	readonly ground?: string;
 }
 
 /** A file an agent has finished with. Without `before` there is nothing to review: it did not change, or cannot be put back. */
@@ -52,37 +59,95 @@ export interface IConnRewrite {
 	readonly instruction: string;
 }
 
+/** Whole lines picked in an editor to talk about. */
+export interface IConnCode {
+	readonly name: string;
+	/** Where they are on the disk, if they are. */
+	readonly path?: string;
+	readonly from: number;
+	readonly to: number;
+	/** Left out when there is too much of it. The agent then reads the file. */
+	readonly code?: string;
+	/** The file on the disk is not like this yet. */
+	readonly unsaved?: boolean;
+}
+
+/** A chat that was had before, for the list of them. */
+export interface IConnChat {
+	readonly id: string;
+	readonly title: string;
+	readonly at: number;
+	/** The chat the window has now. */
+	readonly current?: boolean;
+}
+
+/** A key pressed in a page of Conn's that is not for that page. */
+export interface IConnKey {
+	readonly page: ConnPage;
+	readonly key: string;
+	readonly code: string;
+	readonly keyCode: number;
+	readonly ctrlKey: boolean;
+	readonly shiftKey: boolean;
+	readonly altKey: boolean;
+	readonly metaKey: boolean;
+}
+
 /** From an editor window to the main process. */
 export const enum ConnRequest {
 	Place = 'vscode:connPlace',
+	/** Gives the keyboard to the ConnPage it carries. */
 	Focus = 'vscode:connFocus',
+	/** Goes to the section it carries, in the settings of this window. */
+	Settings = 'vscode:connSettings',
+	/** The tab with the settings is closed. */
+	SettingsClosed = 'vscode:connSettingsClosed',
+	/** Carries the window's IConnColors. */
+	Colors = 'vscode:connColors',
+	/** Answers with a picture of the ConnPage it carries, for while something of the editor's is over it. */
 	Picture = 'vscode:connPicture',
+	/** Goes to the agent window. */
+	Agent = 'vscode:connAgent',
+	/** A new chat in this window. */
+	NewChat = 'vscode:connNewChat',
+	/** Answers with the folder's chats as IConnChat[], the newest first. */
+	Chats = 'vscode:connChats',
+	/** Opens the chat with this id. */
+	OpenChat = 'vscode:connOpenChat',
+	/** Puts the IConnCode[] it carries with what is being written in this window's chat. */
+	Code = 'vscode:connCode',
+	/** Goes on with this window's chat in the agent window. Answers with why not, if it cannot. */
+	MoveChat = 'vscode:connMoveChat',
 	/** Takes an IConnRewrite, answers with `{ lines }` or `{ error }`. */
 	Rewrite = 'vscode:connRewrite'
 }
 
-/** From the main process to the editor window that has Conn. The edits go to every window, for whichever has the file. */
+/** From the main process to an editor window. The edits go to every window, for whichever has the file. */
 export const enum ConnEvent {
-	/** The person came to this window, and Conn is in another. */
-	Come = 'vscode:connCome',
-	/** The switch's shortcut was pressed in Conn. */
-	Switch = 'vscode:connSwitch',
-	/** Conn wants to be seen: a notification of its was clicked. */
+	/** The chat wants to be seen: a notification of its was clicked. */
 	Reveal = 'vscode:connReveal',
-	/** Conn's window was closed or hidden from inside Conn. */
-	PutAway = 'vscode:connPutAway',
-	/** Another editor window has it now. */
-	Moved = 'vscode:connMoved',
-	/** It did not start. Carries the reason. */
+	/** Conn did not start. Carries the reason. */
 	Failed = 'vscode:connFailed',
+	/** The chat has this name now. */
+	Title = 'vscode:connTitle',
+	/** Carries an IConnKey. */
+	Key = 'vscode:connKey',
 	/** An agent is about to write a file. Carries its path. */
 	Editing = 'vscode:connEditing',
 	/** It is done with it. Carries an IConnEdited. */
 	Edited = 'vscode:connEdited',
-	/** A file was clicked in the docked chat. Carries an IConnOpen. */
+	/** A file was clicked in the chat. Carries an IConnOpen. */
 	Open = 'vscode:connOpen',
-	/** The changes were asked for in the docked chat. */
+	/** The changes were asked for in the chat. */
 	Review = 'vscode:connReview',
-	/** Something was clicked in the docked chat that only Agent mode has room for. */
-	Widen = 'vscode:connWiden'
+	/** Conn's settings were asked for in the chat. Carries the section, if it is about one. */
+	ShowSettings = 'vscode:connShowSettings',
+	/** The theme is to be chosen, which is the editor's. */
+	ChooseTheme = 'vscode:connChooseTheme',
+	/** A link was clicked in the chat. Carries its address. */
+	Browse = 'vscode:connBrowse',
+	/** A command in the chat is to be run. Carries it. */
+	Run = 'vscode:connRun',
+	/** Something was clicked in the chat that only the agent window has room for. */
+	Move = 'vscode:connMove'
 }

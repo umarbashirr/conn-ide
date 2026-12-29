@@ -3,34 +3,25 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-/* Conn itself is a view of Electron's over these, and they show while it is not there. */
+/* The chat is a view of Electron's over this, which shows while that is not there. */
 .conn-surface {
 	position: relative;
 	width: 100%;
 	height: 100%;
 	overflow: hidden;
-	background: var(--vscode-sideBar-background);
+	background: var(--vscode-modernSideBar-background, var(--vscode-sideBar-background));
+	outline: none !important; /* it has the keyboard only on its way elsewhere */
 }
 
-/* Over every part but the title bar, under menus, the command palette and notifications. */
-.monaco-workbench > .conn-surface.conn-cover {
-	display: none;
-	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 0;
-	width: auto;
-	height: auto;
-	z-index: 100;
-	background: var(--vscode-titleBar-activeBackground);
-}
-
-.monaco-workbench > .conn-surface.conn-cover.visible {
-	display: block;
+.conn-surface.conn-settings {
+	background: var(--vscode-editor-background);
 }
 
 .conn-surface > .conn-picture {
 	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
 }
 
 .conn-surface > .conn-message {
@@ -43,6 +34,16 @@
 	text-align: center;
 	color: var(--vscode-descriptionForeground);
 	cursor: pointer;
+}
+
+/* The chat's tab: a speech bubble (Codicon.comment) before its name. */
+.monaco-workbench .part.auxiliarybar > .title .composite-bar .action-item .action-label.composite-workbench-view-conn::before {
+	position: relative !important;
+	left: 0 !important;
+	top: 3px;
+	content: '\ea6b';
+	margin-right: 6px;
+	font: 16px/1 codicon;
 }
 
 .conn-switch {

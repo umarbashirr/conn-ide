@@ -7,27 +7,64 @@ import electron from 'electron';
 import type { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import { createRequire } from 'module';
+import { pathToFileURL } from 'url';
 import { promisify } from 'util';
-import { ConnEvent, ConnRequest, IConnOpen, IConnPlacement, IConnRewrite } from '../../platform/conn/common/conn.js';
+import { CONN_PARTITION } from '../../platform/conn/node/connStart.js';
+import { ConnEvent, ConnPage, ConnRequest, IConnChat, IConnCode, IConnColors, IConnOpen, IConnPlacement, IConnRewrite } from '../../platform/conn/common/conn.js';
 import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js';
-import { Event } from '../../base/common/event.js';
+import { DeferredPromise, timeout } from '../../base/common/async.js';
 import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
 import { basename, join, resolve, sep } from '../../base/common/path.js';
 import { IProcessEnvironment, isMacintosh } from '../../base/common/platform.js';
 import { sanitizeProcessEnvironment } from '../../base/common/processes.js';
+import { URI } from '../../base/common/uri.js';
 import { IEnvironmentMainService } from '../../platform/environment/electron-main/environmentMainService.js';
 import { ILifecycleMainService } from '../../platform/lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../platform/log/common/log.js';
+import { IStateService } from '../../platform/state/node/state.js';
+import { IWindowsMainService, OpenContext } from '../../platform/windows/electron-main/windows.js';
 import { ConnEdits } from './connEdits.js';
-import { CONN_LINK } from './connPage.js';
+import { AGENT_SCRIPT, AGENT_STYLE, CONN_LINK, painter } from './connPage.js';
+import { ConnPanel } from './connPanel.js';
 import { ConnRewriter } from './connRewriter.js';
-import { ConnWindow } from './connWindow.js';
 
 type Listener = (...args: unknown[]) => void;
 type ModuleLoader = { _load(request: string, parent: { filename?: string } | undefined, isMain: boolean): unknown };
 
-// The Conn window's own storage. VS Code answers file: requests in the default session, and refuses ours.
-const PARTITION = 'persist:conn-agent';
+// The storage of Conn's window, and of the chats in the editor's. VS Code answers file: requests in the default
+// session, and refuses ours. The two are apart because a page of Conn's keeps its layout and what it had open there.
+const PARTITION = `persist:${CONN_PARTITION}`;
+const PANEL_PARTITION = `persist:${CONN_PARTITION}-panel`;
+
+/** Which windows there were, for the next start. */
+const WINDOWS_KEY = 'conn.windows';
+/** The theme of the last editor, which the agent window has when it is there first. */
+const COLORS_KEY = 'conn.colors';
+/** The agent window's page loads by then even if no chat came up. */
+const LONGEST_WAIT = 10_000;
+interface IOpenWindows { readonly agent: boolean; readonly editor: boolean }
+
+type Handler = (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown;
+/** What Conn's pages send along, as far as it matters here. */
+interface IArgs { chat?: string; session?: string; id?: string; project?: string; url?: string; dir?: string; title?: string; body?: string; list?: unknown[] }
+interface IProject { readonly dir: string; readonly name?: string }
+interface IProjectInfo { readonly projects: IProject[]; readonly focused?: string; readonly chats: string }
+interface ISession { readonly id: string; readonly title?: string; readonly at?: number; readonly teammate?: string }
+interface IHistory { readonly projects: { readonly dir: string; readonly sessions: ISession[] }[] }
+interface ISettings { readonly appearance?: { readonly theme?: string; readonly accent?: string }; readonly startup?: object; readonly notifications?: { enabled?: boolean; sound?: boolean } }
+
+/** What Conn tells its page that a chat in an editor window has to know too. What is about one chat goes by its owner. */
+const FOR_PANELS = /^(?:settings:changed|project:changed|agent:(?:driver|catalog|historyChanged|activity|decided|stderr)|trust:changed|usage:plans|dictation:progress|limits:waiting|skills:changed|actions:changed)$/;
+/** What the page of an editor's chat says about a window, a browser or files on show, which is not for Conn's window. */
+const NOT_FROM_PANELS = /^(?:win|browser|preview|composer|desktop):|^(?:files:watch|agent:active|updates:whatsNew)$/;
+/** What Conn's page has to do for someone else: a phone, another teammate, the schedule. The rest it asks for once it is there. */
+const WORK = /^(?:agent:phoneTurn|limits:resume|[a-z]+:deliver)$/;
+/** What the page of an editor's chat asks for as it loads and has no place to show. Most of it starts every agent there is. */
+const NOT_YET = /^(?:agent:history|usage:plans|editors:list)$/;
+/** What chats start on, chosen in the settings. Conn tells no other page, for it knows of one. */
+const STARTS_ON = /^agent:(?:setModel|setProvider|forgetModel)$/;
+/** Lists a page sends whole, of its own chats. Conn is told those of all pages as one. */
+const LISTS = /^agent:(?:threadSegments|pendingHandoffs)$/;
 
 /** `env` without what VS Code put in this process for itself. What Conn set on purpose stays. */
 function withoutOurs(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -111,162 +148,672 @@ function isPress(input: Electron.Input, accelerator: string): boolean {
 }
 
 /**
- * Runs Conn's main process inside this one, and puts its window in an editor's. Conn is the same code as the app of
- * its own, and is not told where it runs: it is handed an `electron` that keeps the things there is only one of (the
- * menu, the data folder, quitting) from reaching VS Code's, and whose main window is a view (see ConnWindow).
+ * Runs Conn's main process inside this one. Conn is the same code as the app of its own, and is not told where it runs:
+ * it is handed an `electron` that keeps the things there is only one of (the menu, the data folder, quitting) from
+ * reaching VS Code's. It has its window, the agent window. An editor window has a page of Conn's as well, for its chat
+ * (see ConnPanel). Conn knows of one page, so what the others ask is asked in the name of that one, and what it
+ * answers goes to the page whose chat it is about.
  */
 export class ConnAgentView extends Disposable {
 
 	private readonly root: string;
 	private readonly userData: string;
 	private readonly windows = new Set<Electron.BrowserWindow>();
-	private readonly onActivate: Listener[] = [];
 	private readonly onQuit: Listener[] = [];
+	private readonly handlers = new Map<string, Handler>();
 	private menu: Electron.Menu | null = null;
-	private loaded = false;
 
-	private window: ConnWindow | undefined;
-	private host: Electron.BrowserWindow | undefined;
-	private placement: IConnPlacement | undefined;
-	private folder: string | undefined;
+	private agent: Electron.BrowserWindow | undefined;
+	private pagePreferences: Electron.WebPreferences | undefined;
+	/** Conn answers from here on. */
+	private readonly answers = new DeferredPromise<void>();
+	/** The agent window's page may load. An editor's chat comes first: both at once make each of them slow. */
+	private readonly agentWanted = new DeferredPromise<void>();
+	private readonly agentLoaded = new DeferredPromise<void>();
+	private started: Promise<void> | undefined;
+	private showOnceMade = false;
+	private quitting = false;
 
+	/** The pages the editor windows have, and where: the chat beside the code, and the tab with Conn's settings. */
+	private readonly panels = { [ConnPage.Chat]: new Map<Electron.BrowserWindow, ConnPanel>(), [ConnPage.Settings]: new Map<Electron.BrowserWindow, ConnPanel>() };
+	private readonly placements = { [ConnPage.Chat]: new Map<Electron.BrowserWindow, IConnPlacement>(), [ConnPage.Settings]: new Map<Electron.BrowserWindow, IConnPlacement>() };
+	/** The section to open the settings of a window at. */
+	private readonly sections = new WeakMap<Electron.BrowserWindow, string>();
+	/** What was picked to talk about, until the chat is there to take it. */
+	private readonly code = new WeakMap<Electron.BrowserWindow, IConnCode[]>();
+	/** The chats the pages have, by Conn's key for them. */
+	private readonly chats = new Map<string, { panel?: ConnPanel; folder?: string; session?: string }>();
+	private readonly lists = new Map<string, Map<ConnPanel | undefined, unknown[]>>();
+	private readonly notes = new Set<Electron.Notification>();
+
+	/** The theme of each editor window, and the one the agent window goes by. */
+	private readonly colors = new WeakMap<Electron.BrowserWindow, IConnColors>();
+	private agentColors: IConnColors | undefined;
+	private paintAgent: ((css: string | undefined) => Promise<void>) | undefined;
 	private readonly rewriter = new ConnRewriter();
-	private readonly edits = new ConnEdits(() => this.folder, path => this.tellAll(ConnEvent.Editing, path), edited => this.tellAll(ConnEvent.Edited, edited));
+	private readonly edits = new ConnEdits(chat => this.chats.get(chat)?.folder, path => this.tellEditors(ConnEvent.Editing, path), edited => this.tellEditors(ConnEvent.Edited, edited));
 
 	constructor(
-		@IEnvironmentMainService environmentMainService: IEnvironmentMainService,
-		@ILifecycleMainService lifecycleMainService: ILifecycleMainService,
+		@IEnvironmentMainService private readonly environmentMainService: IEnvironmentMainService,
+		@ILifecycleMainService private readonly lifecycleMainService: ILifecycleMainService,
+		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
+		@IStateService private readonly stateService: IStateService,
 		@ILogService private readonly logService: ILogService
 	) {
 		super();
 
-		this.root = process.env['CONN_APP_ROOT'] || join(environmentMainService.appRoot, '..', 'conn');
-		this.userData = join(environmentMainService.userDataPath, 'conn-agent');
+		this.root = process.env['CONN_APP_ROOT'] || (environmentMainService.isBuilt ? join(environmentMainService.appRoot, '..', 'conn', 'app.asar') : join(environmentMainService.appRoot, '..', 'conn'));
+		// The app has the folder Conn has always had. A build run from its source keeps away from that.
+		this.userData = environmentMainService.isBuilt ? environmentMainService.userDataPath : join(environmentMainService.userDataPath, 'conn-agent');
 
-		const place = (event: Electron.IpcMainEvent, placement: IConnPlacement) => this.place(electron.BrowserWindow.fromWebContents(event.sender), placement);
-		validatedIpcMain.on(ConnRequest.Place, place);
-		const focus = () => this.window?.focusChat();
-		validatedIpcMain.on(ConnRequest.Focus, focus);
-		validatedIpcMain.handle(ConnRequest.Picture, async event => this.host?.webContents === event.sender ? this.window?.picture() ?? [] : []);
-		validatedIpcMain.handle(ConnRequest.Rewrite, async (_event, request: IConnRewrite) => {
+		const windowOf = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => electron.BrowserWindow.fromWebContents(event.sender) ?? undefined;
+		const panelOf = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, page = ConnPage.Chat) => { const window = windowOf(event); return window && this.panels[page].get(window); };
+		const on = (request: ConnRequest, listener: (event: Electron.IpcMainEvent, arg: never) => void) => {
+			validatedIpcMain.on(request, listener as (event: Electron.IpcMainEvent, arg: unknown) => void);
+			this._register(toDisposable(() => validatedIpcMain.removeListener(request, listener as (event: Electron.IpcMainEvent, arg: unknown) => void)));
+		};
+		const handle = (request: ConnRequest, handler: (event: Electron.IpcMainInvokeEvent, arg: never) => Promise<unknown>) => {
+			validatedIpcMain.handle(request, handler as (event: Electron.IpcMainInvokeEvent, arg: unknown) => Promise<unknown>);
+			this._register(toDisposable(() => validatedIpcMain.removeHandler(request)));
+		};
+		on(ConnRequest.Place, (event, placement: IConnPlacement) => this.place(windowOf(event), placement));
+		on(ConnRequest.Colors, (event, colors: IConnColors) => this.setColors(windowOf(event), colors));
+		on(ConnRequest.Focus, (event, page: ConnPage) => panelOf(event, page)?.focus());
+		on(ConnRequest.Settings, (event, section: string) => { const window = windowOf(event); if (window) { this.sections.set(window, section); this.panels[ConnPage.Settings].get(window)?.goTo(section); } });
+		on(ConnRequest.SettingsClosed, event => { const window = windowOf(event); if (window) { this.sections.delete(window); this.gone(window, ConnPage.Settings); } });
+		on(ConnRequest.Agent, (_event, folder: string | undefined) => this.showAgent(folder));
+		on(ConnRequest.NewChat, event => panelOf(event)?.run('window.connChat.newChat()'));
+		on(ConnRequest.OpenChat, (event, id: string) => { const panel = panelOf(event); return panel && this.openChat(panel, id); });
+		on(ConnRequest.Code, (event, code: IConnCode[]) => { const window = windowOf(event); if (window) { this.code.set(window, [...this.code.get(window) ?? [], ...code]); this.addCode(window); } });
+		handle(ConnRequest.Picture, async (event, page: ConnPage) => panelOf(event, page)?.picture());
+		handle(ConnRequest.Chats, async event => { const panel = panelOf(event); return panel ? this.chatsOf(panel) : []; });
+		handle(ConnRequest.MoveChat, async event => { const panel = panelOf(event); return panel && this.moveChat(panel); });
+		handle(ConnRequest.Rewrite, async (_event, request: IConnRewrite) => {
 			try {
-				if (!this.loaded) {
-					await this.start(request.folder);
-				}
+				await this.start(request.folder);
 				return { lines: await this.rewriter.rewrite(request) };
 			} catch (error) {
 				this.logService.error('[conn] could not rewrite', error);
 				return { error: error.message };
 			}
 		});
-		const came = (_event: unknown, window: Electron.BrowserWindow) => {
-			if (this.loaded && window !== this.host && !this.windows.has(window)) {
-				window.webContents.send(ConnEvent.Come);
+
+		lifecycleMainService.keepRunning = () => this.staysWithoutEditor();
+		lifecycleMainService.comeBack = () => this.comeBack();
+		this._register(windowsMainService.onDidOpenWindow(() => this.remember()));
+		this._register(windowsMainService.onDidDestroyWindow(() => this.remember()));
+
+	}
+
+	/** The app is ending. Not before-quit, where Conn does this on its own: an editor with unsaved work can still call that off. */
+	override dispose(): void {
+		this.quit();
+		for (const window of [...this.windows]) {
+			window.destroy();
+		}
+		super.dispose();
+	}
+
+	//#region Windows
+
+	/** At the start, with nothing named to open: the windows there were. Answers whether an editor was one of them. */
+	restore(): boolean {
+		const { agent, editor } = this.stateService.getItem<IOpenWindows>(WINDOWS_KEY) ?? { agent: true, editor: false };
+		if (agent) {
+			this.showAgent(undefined);
+		}
+		return editor;
+	}
+
+	private remember(): void {
+		const open: IOpenWindows = { agent: !!this.agent && !this.agent.isDestroyed() && this.agent.isVisible(), editor: this.windowsMainService.getWindowCount() > 0 };
+		// The last window to close is one to come back to.
+		if ((open.agent || open.editor) && !this.quitting && !this.lifecycleMainService.quitRequested) {
+			this.stateService.setItem(WINDOWS_KEY, open);
+		}
+	}
+
+	/** Conn started with the computer: it runs, and has no window until it is asked for. */
+	startHidden(): void {
+		this.agentWanted.complete();
+		this.start(undefined).catch(() => { /* logged */ });
+	}
+
+	async showAgent(folder: string | undefined): Promise<void> {
+		this.showOnceMade = true;
+		this.agentWanted.complete();
+		try {
+			await this.start(folder);
+			await this.agentLoaded.p;
+		} catch {
+			return; // the editor says so
+		}
+		if (this.agent && !this.agent.isDestroyed()) {
+			if (this.agent.isMinimized()) {
+				this.agent.restore();
 			}
+			this.agent.show();
+			this.agent.focus();
+			if (folder) {
+				await this.openFolder(folder);
+			}
+		}
+	}
+
+	/** The editor for the folder the agent window is on, or the one there is. */
+	private async showEditor(): Promise<void> {
+		const { focused, chats } = await this.ask<IProjectInfo>('project:info');
+		const folder = focused && focused !== chats ? focused : undefined;
+		const last = this.windowsMainService.getLastActiveWindow();
+		if (!folder && last) {
+			last.focus();
+			return;
+		}
+		await this.windowsMainService.open({
+			context: OpenContext.API,
+			cli: this.environmentMainService.args,
+			urisToOpen: folder ? [{ folderUri: URI.file(folder) }] : undefined,
+			forceEmpty: !folder,
+			forceNewWindow: true // unless a window has the folder already
+		});
+	}
+
+	/** The app was started again, with nothing to open. */
+	private comeBack(): boolean {
+		const agent = this.agent && !this.agent.isDestroyed() ? this.agent : undefined;
+		const last = this.windowsMainService.getLastActiveWindow();
+		if (last && !agent?.isVisible()) {
+			last.focus();
+		} else {
+			this.showAgent(undefined);
+		}
+		return true;
+	}
+
+	private staysWithoutEditor(): boolean {
+		const agent = this.agent;
+		if (!agent || agent.isDestroyed() || this.quitting) {
+			return false;
+		}
+		if (agent.isVisible() || agent.isMinimized()) {
+			return true;
+		}
+		// Hidden, it stays for its routines if Conn would hide rather than close.
+		let stays = false;
+		agent.emit('close', { preventDefault: () => { stays = true; }, asking: true });
+		return stays;
+	}
+
+	private onAgentClose(event: Electron.Event & { asking?: boolean }): void {
+		if (event.asking) {
+			return;
+		}
+		const editors = this.windowsMainService.getWindowCount() > 0;
+		if (this.lifecycleMainService.quitRequested) {
+			if (editors) {
+				event.preventDefault(); // they may have unsaved work, and once they are closed it is this one's turn
+			} else {
+				this.quit();
+			}
+		} else if (editors || isMacintosh) {
+			// The chats of the editor windows are Conn's as well, and it does not run without its window.
+			event.preventDefault();
+			this.agent?.hide();
+		}
+	}
+
+	private quit(): void {
+		if (!this.quitting) {
+			this.quitting = true;
+			this.onQuit.forEach(listener => listener());
+		}
+	}
+
+	private tellEditors(event: ConnEvent, ...args: unknown[]): void {
+		for (const window of this.windowsMainService.getWindows()) {
+			window.win?.webContents.send(event, ...args);
+		}
+	}
+
+	//#endregion
+
+	//#region Chats in editor windows
+
+	private place(host: Electron.BrowserWindow | undefined, placement: IConnPlacement): void {
+		if (!host) {
+			return;
+		}
+		const { page } = placement;
+		const known = this.placements[page].has(host);
+		if (known || placement.visible) {
+			this.placements[page].set(host, placement);
+		}
+		const panel = this.panels[page].get(host);
+		if (panel) {
+			panel.place(placement);
+			if (panel.folder !== placement.folder) {
+				this.moveTo(panel, placement.folder);
+			}
+		} else if (!known && placement.visible) {
+			host.once('closed', () => this.gone(host, page));
+			this.openPanel(host, placement);
+		}
+	}
+
+	private async setColors(host: Electron.BrowserWindow | undefined, colors: IConnColors): Promise<void> {
+		if (!host) {
+			return;
+		}
+		this.colors.set(host, colors);
+		for (const panel of this.pages(host)) {
+			const dark = panel.dark;
+			await panel.setColors(colors);
+			if (dark !== colors.dark) {
+				panel.send('settings:changed', this.forPanel(panel, 'settings:changed', await this.ask<ISettings>('settings:get')));
+			}
+		}
+		const before = this.agentColors ?? this.stateService.getItem<IConnColors>(COLORS_KEY);
+		if (JSON.stringify(before) !== JSON.stringify(colors)) {
+			this.agentColors = colors;
+			this.stateService.setItem(COLORS_KEY, colors);
+			await this.colorAgent(!!before);
+		}
+	}
+
+	/** The agent window has the editor's theme too. Light or dark is a setting of Conn's, so with `switched` that goes along. */
+	private async colorAgent(switched: boolean): Promise<void> {
+		const contents = this.agent && !this.agent.isDestroyed() ? this.agent.webContents : undefined;
+		if (!contents || !this.agentColors) {
+			return;
+		}
+		const { agent, dark, ground } = this.agentColors;
+		await this.paintAgent?.(agent);
+		const settings = await this.ask<ISettings>('settings:get');
+		const chosen = settings.appearance?.theme;
+		if (switched && dark !== (chosen === 'system' ? electron.nativeTheme.shouldUseDarkColors : chosen === 'dark')) {
+			await this.ask('settings:set', { appearance: { theme: dark ? 'dark' : 'light' } });
+		} else {
+			// Conn's terminals read their colors when a setting for the look changes, so one does, and is what it was again.
+			contents.send('settings:changed', { ...settings, appearance: { ...settings.appearance, accent: '' } });
+			contents.send('settings:changed', settings);
+		}
+		if (ground) {
+			this.agent?.setBackgroundColor(ground);
+		}
+	}
+
+	private async openPanel(host: Electron.BrowserWindow, { page, folder }: IConnPlacement): Promise<void> {
+		try {
+			await this.start(folder);
+			if (folder) {
+				await this.openFolder(folder);
+			}
+		} catch (error) {
+			if (this.placements[page].delete(host)) {
+				host.webContents.send(ConnEvent.Failed, error.message);
+			}
+			return;
+		}
+		const placement = this.placements[page].get(host);
+		if (!placement) {
+			return; // it closed meanwhile
+		}
+		const panel: ConnPanel = this.make(() => new ConnPanel(page, host, { ...this.pagePreferences, partition: PANEL_PARTITION }, join(this.root, 'build', 'renderer', 'index.html'), () => this.stopChats(panel)));
+		connContents.add(panel.webContents);
+		panel.folder = folder;
+		panel.section = this.sections.get(host) ?? '';
+		this.panels[page].set(host, panel);
+		const colors = this.colors.get(host);
+		if (colors) {
+			panel.setColors(colors);
+		}
+		panel.place(placement);
+		panel.loaded.then(() => timeout(1500)).then(() => this.agentWanted.complete()); // the chat is still drawing
+		panel.load();
+		if (placement.folder !== folder) {
+			this.moveTo(panel, placement.folder);
+		}
+		if (page === ConnPage.Chat) {
+			this.addCode(host);
+		}
+	}
+
+	/** The editor window is on another folder. Its chat was about the last one, so there is a new one. */
+	private async moveTo(panel: ConnPanel, folder: string | undefined): Promise<void> {
+		panel.folder = folder;
+		if (folder) {
+			await this.openFolder(folder);
+		}
+		panel.send('project:changed', this.forPanel(panel, 'project:changed', await this.ask('project:info')));
+		if (panel.page === ConnPage.Chat) {
+			panel.run('window.connChat.newChat()');
+		}
+	}
+
+	/** The pages of one editor window, or of all. */
+	private pages(host?: Electron.BrowserWindow): ConnPanel[] {
+		return Object.values(this.panels).flatMap(panels => [...panels.values()]).filter(panel => !host || panel.host === host);
+	}
+
+	private gone(host: Electron.BrowserWindow, page: ConnPage): void {
+		this.placements[page].delete(host);
+		const panel = this.panels[page].get(host);
+		if (panel) {
+			this.panels[page].delete(host);
+			this.stopChats(panel);
+			panel.dispose();
+		}
+	}
+
+	/** Its page is gone, and with it whoever would hear of its chats. They are saved, as every chat is. */
+	private stopChats(panel: ConnPanel): void {
+		for (const [chat, { panel: owner }] of this.chats) {
+			if (owner === panel) {
+				this.chats.delete(chat);
+				if (!this.quitting) {
+					this.ask('agent:reset', { chat }).catch(error => this.logService.error('[conn] could not stop a chat', error));
+				}
+			}
+		}
+		this.lists.forEach(list => list.delete(panel));
+	}
+
+	/** Conn runs chats only in folders it has open. Which one its window is on stays as it is. */
+	private async openFolder(dir: string): Promise<void> {
+		const opened = await this.ask<{ error?: string }>('project:open', { dir, focus: false, evict: false });
+		if (opened?.error) {
+			await this.ask('project:open', { dir, focus: false }); // full: the one longest unused makes way
+		}
+	}
+
+	private async sessionsOf(panel: ConnPanel): Promise<(ISession & { project: string })[]> {
+		const { chats } = await this.ask<IProjectInfo>('project:info');
+		const dir = panel.folder ?? chats;
+		const { projects } = await this.ask<IHistory>('agent:history');
+		return (projects.find(project => project.dir === dir)?.sessions ?? []).filter(session => !session.teammate).map(session => ({ ...session, project: dir }));
+	}
+
+	private async chatsOf(panel: ConnPanel): Promise<IConnChat[]> {
+		const [sessions, current] = await Promise.all([this.sessionsOf(panel), panel.run<{ session?: string } | undefined>('window.connIde.chat()')]);
+		return sessions
+			.map(({ id, title, at }) => ({ id, title: title || 'Untitled', at: at ?? 0, current: id === current?.session }))
+			.sort((a, b) => b.at - a.at);
+	}
+
+	private async openChat(panel: ConnPanel, id: string): Promise<void> {
+		const session = (await this.sessionsOf(panel)).find(session => session.id === id);
+		if (session) {
+			await panel.run(`window.connChat.open(${JSON.stringify(session)})`);
+			panel.focus();
+		}
+	}
+
+	/** The chat may have to open first, for which the code waits. */
+	private async addCode(host: Electron.BrowserWindow): Promise<void> {
+		const panel = this.panels[ConnPage.Chat].get(host);
+		await panel?.loaded;
+		const code = this.code.get(host);
+		if (panel && code) {
+			this.code.delete(host);
+			await panel.run(`window.connChat.addCode(${JSON.stringify(code)})`);
+			panel.focus();
+		}
+	}
+
+	private async moveChat(panel: ConnPanel): Promise<string | undefined> {
+		const chat = await panel.run<{ key: string; session?: string; title?: string; busy?: boolean } | undefined>('window.connIde.chat()');
+		if (chat?.busy) {
+			return 'This chat can move to the agent window once its reply ends.';
+		}
+		const session = chat?.session && (await this.sessionsOf(panel)).find(({ id }) => id === chat.session);
+		await this.showAgent(panel.folder);
+		if (chat && session) {
+			await this.ask('agent:reset', { chat: chat.key, idleOnly: true });
+			await this.agent?.webContents.executeJavaScript(`window.connRail?.refresh(); window.connChat.open(${JSON.stringify(session)})`);
+			await panel.run('window.connChat.newChat()');
+		}
+		return undefined;
+	}
+
+	/** What Conn answers or tells, as it is for an editor's chat: on that window's folder, in its colors, and with no teammates. */
+	private forPanel(panel: ConnPanel, channel: string, value: unknown): unknown {
+		if (!value || typeof value !== 'object') {
+			return value;
+		}
+		if (channel.startsWith('project:') && Array.isArray((value as IProjectInfo).projects)) {
+			const info = value as IProjectInfo;
+			const dir = panel.folder ?? info.chats;
+			return { ...info, ...(info.projects.find(project => project.dir === dir) ?? { dir, name: basename(dir) }), focused: dir };
+		}
+		if (channel.startsWith('settings:') && (value as ISettings).appearance) {
+			const settings = value as ISettings;
+			if (panel.page === ConnPage.Settings) {
+				return { ...settings, appearance: { ...settings.appearance, theme: panel.dark ? 'dark' : 'light' } };
+			}
+			return {
+				...settings,
+				appearance: { ...settings.appearance, theme: panel.dark ? 'dark' : 'light' },
+				startup: { ...settings.startup, checkUpdates: false },
+				onboarding: { done: true, step: 0, version: 1 },
+				tours: { off: true }
+			};
+		}
+		if (channel === 'teammates:list') {
+			return [];
+		}
+		if (channel === 'agent:history') {
+			const history = value as IHistory;
+			return { ...history, projects: history.projects.map(project => ({ ...project, sessions: project.sessions.filter(session => !session.teammate) })), teammateLatest: {} };
+		}
+		return value;
+	}
+
+	//#endregion
+
+	//#region Between Conn and its pages
+
+	/** Asks Conn something, as its page does. */
+	private async ask<T>(channel: string, args?: unknown): Promise<T> {
+		const handler = this.handlers.get(channel);
+		if (!handler || !this.agent || this.agent.isDestroyed()) {
+			throw new Error(`Conn does not answer ${channel}.`);
+		}
+		const sender = this.agent.webContents;
+		const event: Partial<Electron.IpcMainInvokeEvent> = { sender, senderFrame: sender.mainFrame };
+		return handler(event as Electron.IpcMainInvokeEvent, args) as T;
+	}
+
+	/** The editor's chat a message is from. */
+	private panelOf(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): ConnPanel | undefined {
+		for (const panel of this.pages()) {
+			if (panel.webContents === event.sender) {
+				return event.senderFrame === event.sender.mainFrame ? panel : undefined;
+			}
+		}
+		return undefined;
+	}
+
+	/** Conn has a message from a page. */
+	private heard(channel: string, handler: Handler, event: Electron.IpcMainInvokeEvent, args: unknown[]): unknown {
+		const panel = this.panelOf(event);
+		let arg = args[0] as IArgs | undefined;
+		if (channel === 'links:openExternal' && String(arg?.url).startsWith(CONN_LINK)) {
+			return this.asked(panel, new URL(arg!.url!));
+		}
+		if (LISTS.test(channel) && Array.isArray(arg?.list)) {
+			const all = this.lists.get(channel) ?? new Map();
+			this.lists.set(channel, all.set(panel, arg.list));
+			arg = { ...arg, list: [...all.values()].flat() };
+		}
+		if (channel.startsWith('agent:') && typeof arg?.chat === 'string' && (panel || arg.project)) {
+			this.chats.set(arg.chat, { ...this.chats.get(arg.chat), panel, ...(arg.project && { folder: arg.project }) });
+		}
+		if (panel && this.agent) {
+			if (channel === 'win:state') {
+				return { maximized: false, fullScreen: false };
+			}
+			if (NOT_FROM_PANELS.test(channel)) {
+				return undefined;
+			}
+			if (NOT_YET.test(channel) && !this.agentLoaded.isSettled) {
+				return this.agentLoaded.p.then(() => this.heard(channel, handler, event, args));
+			}
+			if (channel === 'agent:notify') {
+				return this.notify(panel, arg ?? {});
+			}
+			if (channel === 'project:focus') {
+				channel = 'project:info';
+				handler = this.handlers.get(channel)!;
+			} else if (channel === 'project:open') {
+				arg = { ...arg, ...{ focus: false } };
+			}
+			const contents = this.agent.webContents;
+			const own = event;
+			event = new Proxy(own, {
+				get: (target, key) => key === 'sender' ? contents : key === 'senderFrame' ? contents.mainFrame : Reflect.get(target, key),
+				// The one thing Conn sets: its answer to a page that waits for it.
+				set: (target, key, value) => Reflect.set(target, key, key === 'returnValue' ? this.forPanel(panel, channel, value) : value)
+			});
+		}
+		const answer = () => handler(event, arg, ...args.slice(1));
+		if (channel === 'agent:send' || channel === 'agent:resume') {
+			return this.freed(arg ?? {}).then(taken => taken ?? answer());
+		}
+		if (!panel) {
+			return answer();
+		}
+		const result = answer();
+		if (panel.page === ConnPage.Settings && STARTS_ON.test(channel)) {
+			Promise.resolve(result).then(() => this.ask<object>('agent:models')).then(starts => {
+				const payload = { ...starts, picked: true };
+				this.pages().filter(other => other !== panel).forEach(other => other.send('agent:driver', payload));
+				this.agent?.webContents.send('agent:driver', payload);
+			}).catch(error => this.logService.error('[conn] could not tell what chats start on', error));
+		}
+		return result instanceof Promise ? result.then(value => this.forPanel(panel, channel, value)) : this.forPanel(panel, channel, result);
+	}
+
+	/** A chat can be open in several windows, and runs in one: the one it is written in. Answers why not when it is at work in another. */
+	private async freed({ chat, session, id }: IArgs): Promise<{ error: string } | undefined> {
+		const wanted = session ?? id;
+		for (const [other, { session }] of this.chats) {
+			if (wanted && session === wanted && other !== chat) {
+				const { working } = await this.ask<{ working?: boolean }>('agent:reset', { chat: other, idleOnly: true });
+				if (working) {
+					return { error: 'This chat is at work in another window.' };
+				}
+				this.chats.set(other, { ...this.chats.get(other), session: undefined });
+			}
+		}
+		return undefined;
+	}
+
+	/** Conn tells its page something. */
+	private told(channel: string, payload: unknown, send: (payload: unknown) => void): void {
+		try {
+			this.rewriter.heard(channel, payload);
+			this.edits.heard(channel, payload);
+		} catch (error) {
+			this.logService.error('[conn] could not follow a message', error); // Conn still gets it
+		}
+		const { chat, msg, sessionId } = (payload ?? {}) as { chat?: string; msg?: { type?: string; session_id?: string }; sessionId?: string };
+		const known = typeof chat === 'string' ? this.chats.get(chat) : undefined;
+		if (typeof chat === 'string' && channel === 'agent:closed') {
+			this.chats.set(chat, { ...known, session: undefined });
+		} else if (typeof chat === 'string' && (msg?.session_id || sessionId)) {
+			this.chats.set(chat, { ...known, session: msg?.session_id || sessionId });
+		}
+		if (!known?.panel) {
+			send(payload);
+			if (typeof chat !== 'string' && FOR_PANELS.test(channel)) {
+				this.pages().forEach(panel => panel.send(channel, this.forPanel(panel, channel, payload)));
+			}
+			return;
+		}
+		known.panel.send(channel, payload);
+		if (channel === 'agent:reveal') {
+			this.reveal(known.panel);
+		} else if (msg?.type === 'result') {
+			this.agent?.webContents.executeJavaScript('window.connRail?.refresh()').catch(() => { /* it is loading */ });
+		}
+	}
+
+	private reveal(panel: ConnPanel): void {
+		panel.host.show();
+		panel.host.focus();
+		panel.host.webContents.send(ConnEvent.Reveal);
+	}
+
+	/** A chat in an editor window has news. Conn would look at its own window for whether it is seen, and show that one. */
+	private async notify(panel: ConnPanel, { chat, title, body }: IArgs): Promise<void> {
+		const { notifications } = await this.ask<ISettings>('settings:get');
+		if (!notifications?.enabled || panel.host.isFocused() || !electron.Notification.isSupported()) {
+			return;
+		}
+		const note = new electron.Notification({ title: String(title), body: String(body ?? ''), silent: notifications.sound === false });
+		this.notes.add(note); // or it is collected, and a click on it does nothing
+		note.on('close', () => this.notes.delete(note));
+		note.on('click', () => {
+			this.notes.delete(note);
+			panel.send('agent:reveal', { chat });
+			this.reveal(panel);
+		});
+		note.show();
+	}
+
+	/** What the pages ask of the editor (see connPage). */
+	private async asked(panel: ConnPanel | undefined, link: URL): Promise<{ ok?: true; error?: string }> {
+		const args = link.searchParams;
+		if (!panel) {
+			await this.showEditor();
+			return { ok: true };
+		}
+		const tell = (event: ConnEvent, arg?: unknown): { ok: true } => {
+			panel.host.webContents.send(event, arg);
+			return { ok: true };
 		};
-		electron.app.on('browser-window-focus', came);
-		this._register(toDisposable(() => {
-			electron.app.removeListener('browser-window-focus', came);
-			validatedIpcMain.removeListener(ConnRequest.Place, place);
-			validatedIpcMain.removeListener(ConnRequest.Focus, focus);
-			validatedIpcMain.removeHandler(ConnRequest.Picture);
-			validatedIpcMain.removeHandler(ConnRequest.Rewrite);
-		}));
-
-		// Not before-quit, where Conn does this on its own: an editor with unsaved work can still call the quit off.
-		this._register(Event.once(lifecycleMainService.onWillShutdown)(() => this.onQuit.forEach(listener => listener())));
-	}
-
-	private place(host: Electron.BrowserWindow | null, placement: IConnPlacement): void {
-		if (!host || (this.host && this.host !== host && !placement.claim)) {
-			return;
-		}
-		if (this.host !== host) {
-			this.tell(ConnEvent.Moved);
-			this.host = host;
-			host.once('closed', () => this.left(host));
-		}
-		this.placement = placement;
-		if (this.window) {
-			this.window.place(host, placement.bounds, placement.visible, placement.mode);
-			if (placement.folder && placement.folder !== this.folder) {
-				this.folder = placement.folder;
-				this.window.webContents.executeJavaScript(`window.conn.project.open(${JSON.stringify({ dir: placement.folder, evict: false })})`)
-					.catch(error => this.logService.error('[conn] could not open the folder', error));
-			}
-		} else if (placement.visible) {
-			this.start(placement.folder);
-		}
-	}
-
-	private left(host: Electron.BrowserWindow): void {
-		if (this.host !== host) {
-			return;
-		}
-		this.host = undefined;
-		this.window?.detach();
-		const next = electron.BrowserWindow.getFocusedWindow();
-		if (next && !this.windows.has(next)) {
-			next.webContents.send(ConnEvent.Come);
-		}
-		// With no editor left there is no window to have Conn in, which for Conn is its window closing.
-		if (!electron.BrowserWindow.getAllWindows().some(window => !this.windows.has(window))) {
-			this.window?.destroy();
-			this.window = undefined;
-		}
-	}
-
-	private tell(event: ConnEvent, ...args: unknown[]): void {
-		if (this.host && !this.host.isDestroyed()) {
-			this.host.webContents.send(event, ...args);
-		}
-	}
-
-	private tellAll(event: ConnEvent, ...args: unknown[]): void {
-		for (const window of electron.BrowserWindow.getAllWindows()) {
-			if (!this.windows.has(window) && !connContents.has(window.webContents)) {
-				window.webContents.send(event, ...args);
-			}
-		}
-	}
-
-	/** What the docked page asks of the editor (see PAGE_SCRIPT). */
-	private async asked(link: URL): Promise<{ ok?: true; error?: string }> {
 		switch (link.hostname) {
 			case 'has':
 			case 'open': {
-				const args = link.searchParams;
-				const path = resolve(args.get('dir') || this.folder || '/', args.get('path') ?? '');
+				const path = resolve(args.get('dir') || panel.folder || '/', args.get('path') ?? '');
 				if (!await fs.stat(path).then(stat => stat.isFile(), () => false)) {
 					return { error: 'there is no such file' };
 				}
-				if (link.hostname === 'open') {
-					this.tell(ConnEvent.Open, { path, line: Number(args.get('line')) || undefined } satisfies IConnOpen);
-				}
+				return link.hostname === 'has' ? { ok: true } : tell(ConnEvent.Open, { path, line: Number(args.get('line')) || undefined } satisfies IConnOpen);
+			}
+			case 'title': return tell(ConnEvent.Title, args.get('title'));
+			case 'browse': return tell(ConnEvent.Browse, args.get('url'));
+			case 'run': return tell(ConnEvent.Run, args.get('command'));
+			case 'review': return tell(ConnEvent.Review);
+			case 'move': return tell(ConnEvent.Move);
+			case 'settings': return tell(ConnEvent.ShowSettings, args.get('section') || undefined);
+			case 'theme': return tell(ConnEvent.ChooseTheme);
+			case 'setup': {
+				await this.showAgent(undefined);
+				await this.agent?.webContents.executeJavaScript('window.connOnboarding?.open()');
 				return { ok: true };
 			}
-			case 'review': this.tell(ConnEvent.Review); return { ok: true };
-			case 'widen': this.tell(ConnEvent.Widen); return { ok: true };
 			default: return { error: 'the editor does not know that' };
 		}
 	}
 
-	private async start(folder: string | undefined): Promise<void> {
-		if (this.loaded) {
-			this.onActivate.forEach(listener => listener());
-			return;
-		}
-		this.loaded = true;
-		this.folder = folder;
-		try {
-			const { version } = JSON.parse(await fs.readFile(join(this.root, 'package.json'), 'utf8'));
-			await fs.mkdir(this.userData, { recursive: true });
-			this.load(version, folder);
-		} catch (error) {
-			this.loaded = false;
-			this.logService.error('[conn] the agent view did not start', error);
-			this.tell(ConnEvent.Failed, error.message);
-		}
+	//#endregion
+
+	//#region Conn's main process
+
+	private start(folder: string | undefined): Promise<void> {
+		return this.started ??= this.doStart(folder).catch(error => {
+			this.started = undefined;
+			this.logService.error('[conn] Conn did not start', error);
+			throw error;
+		});
+	}
+
+	private async doStart(folder: string | undefined): Promise<void> {
+		const { version } = JSON.parse(await fs.readFile(join(this.root, 'package.json'), 'utf8'));
+		await fs.mkdir(this.userData, { recursive: true });
+		this.load(version, folder);
+		await this.answers.p;
 	}
 
 	private load(version: string, folder: string | undefined): void {
@@ -308,7 +855,7 @@ export class ConnAgentView extends Disposable {
 		const listen = (event: string, listener: Listener) => {
 			switch (event) {
 				case 'window-all-closed': break; // VS Code's to decide
-				case 'activate': this.onActivate.push(listener); break;
+				case 'activate': break; // and its window is only ever hidden
 				case 'before-quit': this.onQuit.push(listener); break;
 				default: electron.app.on(event as 'quit', listener);
 			}
@@ -335,69 +882,59 @@ export class ConnAgentView extends Disposable {
 		};
 		electron.app.on('web-contents-created', created);
 		this._register(toDisposable(() => electron.app.removeListener('web-contents-created', created)));
-		// The windows Conn's pages open are made by Electron, and Conn moves them between its own.
-		const opened = (_event: unknown, window: Electron.BrowserWindow) => {
-			if (connContents.has(window.webContents)) {
-				const setParentWindow = window.setParentWindow.bind(window);
-				window.setParentWindow = parent => setParentWindow(this.real(parent) ?? null);
-			}
-		};
-		electron.app.on('browser-window-created', opened);
-		this._register(toDisposable(() => electron.app.removeListener('browser-window-created', opened)));
-
 		const BrowserWindow = new Proxy(electron.BrowserWindow, {
 			construct: (target, [options = {}]: [Electron.BrowserWindowConstructorOptions?]) => {
 				const webPreferences = { partition: PARTITION, ...options.webPreferences };
-				// The one window with the whole app in it. Conn's others are small and stay windows.
-				if (options.webPreferences?.preload === join(this.root, 'src', 'preload', 'index.js')) {
-					return this.make(() => this.embed({ ...options, webPreferences }));
-				}
-				const window = this.make(() => new target({ ...options, webPreferences, parent: this.real(options.parent) }));
+				// The one window with the whole app in it.
+				const agent = options.webPreferences?.preload === join(this.root, 'src', 'preload', 'index.js');
+				const window = this.make(() => new target({ ...options, webPreferences, ...(agent && { show: this.showOnceMade }) }));
 				connContents.add(window.webContents);
 				this.windows.add(window);
 				window.on('closed', () => this.windows.delete(window));
+				if (agent) {
+					this.pagePreferences = webPreferences;
+					this.adopt(window);
+				}
 				return window;
 			},
-			get: (target, key) => key === 'getAllWindows' ? () => [...(this.window ? [this.window] : []), ...this.windows] : Reflect.get(target, key)
+			get: (target, key) => key === 'getAllWindows' ? () => [...this.windows] : Reflect.get(target, key)
 		});
 		const WebContentsView = new Proxy(electron.WebContentsView, {
 			construct: (target, args: [Electron.WebContentsViewConstructorOptions?]) => {
 				const view = this.make(() => new target(...args));
 				connContents.add(view.webContents);
-				const setWindowOpenHandler = view.webContents.setWindowOpenHandler.bind(view.webContents);
-				view.webContents.setWindowOpenHandler = handler => setWindowOpenHandler(details => {
-					const response = handler(details);
-					const options = response.action === 'allow' ? response.overrideBrowserWindowOptions : undefined;
-					return options?.parent ? { ...response, overrideBrowserWindowOptions: { ...options, parent: this.real(options.parent) } } : response;
-				});
 				return view;
-			}
-		});
-		const dialog = new Proxy(electron.dialog, {
-			get: (target, key) => {
-				const show = Reflect.get(target, key);
-				return typeof show !== 'function' ? show : (first: unknown, ...args: unknown[]) => {
-					const parent = first instanceof ConnWindow ? this.real(first) : first;
-					return parent ? show.call(target, parent, ...args) : show.call(target, ...args);
-				};
 			}
 		});
 		const Menu = new Proxy(electron.Menu, {
 			get: (target, key) => key === 'setApplicationMenu' ? (menu: Electron.Menu | null) => { this.menu = menu; } : Reflect.get(target, key)
 		});
 
+		const listeners = new Map<Handler, (event: Electron.IpcMainEvent, ...args: unknown[]) => void>();
 		const ipcMain = new Proxy(electron.ipcMain, {
 			get: (target, key) => {
 				if (key === 'handle') {
-					return (channel: string, handler: Parameters<Electron.IpcMain['handle']>[1]) => target.handle(channel, channel !== 'links:openExternal' ? handler : (event, args) =>
-						String(args?.url).startsWith(CONN_LINK) ? this.asked(new URL(args.url)) : handler(event, args));
+					return (channel: string, handler: Handler) => {
+						this.handlers.set(channel, handler);
+						target.handle(channel, (event, ...args) => this.heard(channel, handler, event, args));
+					};
+				}
+				if (key === 'on') {
+					return (channel: string, listener: Handler) => {
+						const heard = (event: Electron.IpcMainEvent, ...args: unknown[]) => { this.heard(channel, listener, event as unknown as Electron.IpcMainInvokeEvent, args); };
+						listeners.set(listener, heard);
+						target.on(channel, heard);
+					};
+				}
+				if (key === 'removeListener' || key === 'off') {
+					return (channel: string, listener: Handler) => target.removeListener(channel, listeners.get(listener) ?? listener as () => void);
 				}
 				const value = Reflect.get(target, key);
 				return typeof value === 'function' ? value.bind(target) : value;
 			}
 		});
 
-		return this.over(electron, { app, BrowserWindow, WebContentsView, Menu, dialog, ipcMain });
+		return this.over(electron, { app, BrowserWindow, WebContentsView, Menu, ipcMain });
 	}
 
 	/** `target` with some of its members replaced. The rest run on `target` itself, as Electron's own objects insist. */
@@ -423,40 +960,60 @@ export class ConnAgentView extends Disposable {
 		}
 	}
 
-	private embed(options: Electron.BrowserWindowConstructorOptions): ConnWindow {
+	/** Conn's window is made. */
+	private adopt(window: Electron.BrowserWindow): void {
 		delete process.env['CONN_CWD'];
-		const window = this.window = new ConnWindow(options, {
-			reveal: () => this.tell(ConnEvent.Reveal),
-			putAway: () => this.tell(ConnEvent.PutAway),
-			told: (channel, payload) => {
-				try {
-					this.rewriter.heard(channel, payload);
-					this.edits.heard(channel, payload);
-				} catch (error) {
-					this.logService.error('[conn] could not follow a message', error); // Conn still gets it
-				}
+		this.agent = window;
+		window.on('close', event => this.onAgentClose(event));
+		for (const event of ['show', 'hide']) {
+			window.on(event as 'show', () => this.remember());
+		}
+		const contents = window.webContents;
+		const send = contents.send.bind(contents);
+		contents.send = (channel, ...args) => this.told(channel, args[0], payload => {
+			if (this.agentLoaded.isSettled) {
+				send(channel, payload);
+			} else if (WORK.test(channel)) {
+				this.agentWanted.complete();
+				this.agentLoaded.p.then(() => window.isDestroyed() || send(channel, payload));
 			}
 		});
-		connContents.add(window.webContents);
-		if (this.host && this.placement) {
-			window.place(this.host, this.placement.bounds, this.placement.visible, this.placement.mode);
-		}
-		return window;
-	}
+		this.agentColors ??= this.stateService.getItem<IConnColors>(COLORS_KEY);
+		contents.on('dom-ready', () => contents.insertCSS(AGENT_STYLE));
+		this.paintAgent = painter(contents);
+		this.paintAgent(this.agentColors?.agent);
+		contents.on('did-finish-load', () => contents.executeJavaScript(AGENT_SCRIPT).catch(() => { /* it is loading again */ }));
+		// A page that loads again has new names for its chats, and Conn stops the ones it had. Those are its own only.
+		contents.once('did-finish-load', () => contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+			if (isMainFrame && !isSameDocument) {
+				this.pages().forEach(panel => { this.stopChats(panel); panel.load(); });
+			}
+		}));
+		contents.once('dom-ready', () => this.agentLoaded.complete());
 
-	/** The window behind one of Conn's, for Electron, which knows only real ones. */
-	private real(window: Electron.BaseWindow | ConnWindow | null | undefined): Electron.BrowserWindow | undefined {
-		return window instanceof ConnWindow ? window.hostWindow : window as Electron.BrowserWindow | undefined ?? undefined;
+		// Conn loads the page as soon as it is ready to answer it. It answers that page only, by its address, so until
+		// the page is there a stand-in has that address, for what the editors' chats ask in its name.
+		const load = window.loadFile.bind(window);
+		window.loadFile = async (file, options) => {
+			window.loadFile = load;
+			const standIn = { url: pathToFileURL(file).href };
+			Object.defineProperty(contents, 'mainFrame', { configurable: true, get: () => standIn });
+			this.answers.complete();
+			await Promise.race([this.agentWanted.p, timeout(LONGEST_WAIT)]);
+			delete (contents as { mainFrame?: unknown }).mainFrame;
+			return window.isDestroyed() ? undefined : load(file, options);
+		};
+		this.remember();
 	}
 
 	/** The shortcuts a window's menu would take. Conn's menu is on no window here, so that no editor gets its shortcuts. */
 	private onKey(event: Electron.Event, input: Electron.Input, contents: Electron.WebContents): void {
-		if (input.type !== 'keyDown') {
+		if (input.type !== 'keyDown' || this.pages().some(panel => panel.webContents === contents)) {
 			return;
 		}
 		if (isPress(input, 'CmdOrCtrl+E')) {
 			event.preventDefault();
-			this.tell(ConnEvent.Switch);
+			this.showEditor();
 			return;
 		}
 		const find = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
@@ -472,7 +1029,7 @@ export class ConnAgentView extends Disposable {
 		const item = this.menu && find(this.menu.items);
 		if (item) {
 			event.preventDefault();
-			item.click(undefined, this.window?.hostWindow, contents);
+			item.click(undefined, this.agent, contents);
 		}
 	}
 }

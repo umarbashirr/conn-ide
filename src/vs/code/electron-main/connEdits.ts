@@ -33,7 +33,7 @@ export class ConnEdits {
 	private readonly calls = new Map<string, ICall>();
 
 	constructor(
-		private readonly folder: () => string | undefined,
+		private readonly folder: (chat: string) => string | undefined,
 		private readonly onEditing: (path: string) => void,
 		private readonly onEdited: (edited: IConnEdited) => void
 	) { }
@@ -79,7 +79,7 @@ export class ConnEdits {
 		} else {
 			this.calls.set(key, call = { chat, input, before: new Map() });
 		}
-		for (const { path } of this.filesOf(call.input)) {
+		for (const { path } of this.filesOf(call)) {
 			if (!call.before.has(path)) {
 				call.before.set(path, this.read(path));
 				this.onEditing(path);
@@ -102,7 +102,7 @@ export class ConnEdits {
 			return;
 		}
 		this.calls.delete(key);
-		const files = this.filesOf(call.input);
+		const files = this.filesOf(call);
 		for (const [path, seen] of call.before) {
 			const now = this.read(path);
 			let before = seen;
@@ -116,8 +116,8 @@ export class ConnEdits {
 		}
 	}
 
-	private filesOf(input: ICallInput): (IFileOfCall & { path: string })[] {
-		const at = (path: string) => isAbsolute(path) ? path : resolve(this.folder() ?? '/', path);
+	private filesOf({ chat, input }: ICall): (IFileOfCall & { path: string })[] {
+		const at = (path: string) => isAbsolute(path) ? path : resolve(this.folder(chat) ?? '/', path);
 		if (Array.isArray(input.files) && input.files.length) {
 			return input.files
 				.map(file => typeof file === 'string' ? { path: file } : file)

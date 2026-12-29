@@ -133,6 +133,9 @@ export interface IViewContainerDescriptor {
 
 	readonly alwaysUseContainerInfo?: boolean;
 
+	/** Fires when `title` has another value. */
+	readonly onDidChangeTitle?: Event<void>;
+
 	readonly viewOrderDelegate?: ViewOrderDelegate;
 
 	readonly rejectAddedViews?: boolean;
