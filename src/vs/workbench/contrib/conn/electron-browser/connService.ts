@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/conn.css';
-import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
@@ -12,16 +11,21 @@ import { ConnEvent, ConnPage, ConnRequest, IConnChat, IConnCode } from '../../..
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { createDecorator, IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { localize } from '../../../../nls.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IWorkspaceContextService } from '../../../../platform/workspace/common/workspace.js';
 import { ILifecycleService, LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IWorkbenchThemeService } from '../../../services/themes/common/workbenchThemeService.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { connColors } from './connColors.js';
+import { ConnOpenChats } from './connOpenChats.js';
 import { ConnSurface } from './connSurface.js';
 
 export const CONN_CONTAINER_ID = 'workbench.view.conn';
 export const CONN_VIEW_ID = 'workbench.view.conn.chat';
+
+/** The name of a chat nobody has said anything in. */
+export const NEW_CHAT = localize('conn.chat.new', "New Chat");
 
 /** Conn's own two themes, which `conn/theme.mjs` writes with the colors of Conn's pages. */
 const OWN_THEMES = new Set(['Conn Dark', 'Conn Light']);
@@ -31,9 +35,8 @@ export const IConnService = createDecorator<IConnService>('connService');
 export interface IConnService {
 	readonly _serviceBrand: undefined;
 
-	/** The name of the chat on show, once it has one. */
-	readonly title: string | undefined;
-	readonly onDidChangeTitle: Event<void>;
+	/** The chats there are tabs of. */
+	readonly open: ConnOpenChats;
 
 	/** Goes to the agent window, which has all of Conn in it. */
 	showAgent(): void;
@@ -43,6 +46,8 @@ export interface IConnService {
 	/** The chats there were in this folder. */
 	chats(): Promise<IConnChat[]>;
 	openChat(id: string): Promise<void>;
+	/** Lets the person point at something in this tab of the browser, for the chat. The same again calls that off. */
+	pick(tab: string): Promise<void>;
 	/** Puts code with what is being written in the chat. */
 	addCode(code: IConnCode[]): Promise<void>;
 	/** Opens the chat beside the code when it is closed. */
@@ -55,11 +60,7 @@ class ConnService extends Disposable implements IConnService {
 
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidChangeTitle = this._register(new Emitter<void>());
-	readonly onDidChangeTitle = this._onDidChangeTitle.event;
-
-	private _title: string | undefined;
-	get title() { return this._title; }
+	readonly open: ConnOpenChats;
 
 	private readonly surfaces = new Map<ConnPage, ConnSurface>();
 	private ready = false;
@@ -78,7 +79,7 @@ class ConnService extends Disposable implements IConnService {
 		this._register(themeService.onDidColorThemeChange(() => this.paint()));
 		this._register(contextService.onDidChangeWorkspaceFolders(() => this.layout()));
 		this.listen(ConnEvent.Reveal, () => this.focusChat());
-		this.listen(ConnEvent.Title, title => { this._title = String(title || '') || undefined; this._onDidChangeTitle.fire(); });
+		this.open = this._register(instantiationService.createInstance(ConnOpenChats));
 
 		// Conn starts once the editor has, so that it does not hold it up.
 		lifecycleService.when(LifecyclePhase.Restored).then(() => {
@@ -128,8 +129,16 @@ class ConnService extends Disposable implements IConnService {
 	}
 
 	async openChat(id: string): Promise<void> {
-		ipcRenderer.send(ConnRequest.OpenChat, id);
+		await this.open.open(id);
 		await this.focusChat();
+	}
+
+	async pick(tab: string): Promise<void> {
+		await this.viewsService.openView(CONN_VIEW_ID); // it takes what is pointed at
+		const refused = await ipcRenderer.invoke(ConnRequest.Pick, tab) as string | undefined;
+		if (refused) {
+			this.notificationService.info(refused);
+		}
 	}
 
 	async addCode(code: IConnCode[]): Promise<void> {

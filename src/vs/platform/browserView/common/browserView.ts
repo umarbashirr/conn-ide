@@ -169,6 +169,8 @@ export interface IBrowserViewWindowConfiguration {
 	 * Electron user agent is used. Device emulation still takes precedence.
 	 */
 	readonly userAgent?: string;
+	/** The storage of a tab opened from the main process. */
+	readonly newTabSession?: IBrowserViewSessionOptions;
 	/** Maximum number of entries to retain per browser session history. */
 	readonly maxHistoryEntries?: number;
 	/**

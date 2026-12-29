@@ -5,7 +5,7 @@
 
 import { Color } from '../../../../base/common/color.js';
 import { IConnColors } from '../../../../platform/conn/common/conn.js';
-import { buttonBackground, buttonForeground, contrastBorder, editorBackground, editorForeground, editorWarningForeground, editorWidgetBackground, errorForeground, focusBorder, foreground, menuBackground, scrollbarSliderBackground, textLinkForeground } from '../../../../platform/theme/common/colorRegistry.js';
+import { buttonBackground, buttonForeground, contrastBorder, editorBackground, editorForeground, editorWarningForeground, editorWidgetBackground, errorForeground, focusBorder, foreground, menuBackground, menuForeground, scrollbarSliderBackground, textLinkForeground } from '../../../../platform/theme/common/colorRegistry.js';
 import { chartsBlue, chartsGreen, chartsOrange, chartsPurple, chartsYellow } from '../../../../platform/theme/common/colors/chartsColors.js';
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { IColorTheme } from '../../../../platform/theme/common/themeService.js';
@@ -113,9 +113,18 @@ export function connColors(theme: IColorTheme, own: boolean): IConnColors {
 
 	const kind = `html[data-theme=${dark ? 'dark' : 'light'}]`;
 	const panel = own ? { '--ground': hsl(side), '--sheet': hsl(side), '--list': hsl(side) } : look(side, side, side, [MODERN_SIDE_BAR_FOREGROUND, SIDE_BAR_FOREGROUND, foreground, editorForeground]);
+	// On a page of the browser, which can have any color: a small box of the editor's own over it.
+	const box = (get(menuBackground) ?? get(editorWidgetBackground) ?? editor).makeOpaque(editor);
+	const text = readable(box, 4.5, menuForeground, foreground, editorForeground) ?? black;
+	const filled = accent && accent.getContrastRatio(box) >= 1.2 ? accent : undefined;
+	const overlay = {
+		'--surface': box, '--edge': (get(contrastBorder) ?? box.mix(text, 0.18)).makeOpaque(box), '--strong': text, '--on-strong': box, '--text': box.mix(text, 0.75),
+		'--brand': filled ?? readable(box, 3, textLinkForeground, focusBorder) ?? text, '--on-brand': filled && get(buttonForeground)?.makeOpaque(filled) || box
+	};
 	return {
 		dark,
 		background: side.toString(),
+		overlay: own ? undefined : Object.fromEntries(Object.entries(overlay).map(([name, color]) => [name, color.toString()])),
 		panel: [
 			rule('html:root', { ...panel, ...printed }),
 			own ? '' : LINKS,

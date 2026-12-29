@@ -18,6 +18,8 @@ import { basename, join, resolve, sep } from '../../base/common/path.js';
 import { IProcessEnvironment, isMacintosh, isWindows } from '../../base/common/platform.js';
 import { sanitizeProcessEnvironment } from '../../base/common/processes.js';
 import { URI } from '../../base/common/uri.js';
+import { BrowserSession } from '../../platform/browserView/electron-main/browserSession.js';
+import { IBrowserViewMainService } from '../../platform/browserView/electron-main/browserViewMainService.js';
 import { IEnvironmentMainService } from '../../platform/environment/electron-main/environmentMainService.js';
 import { ILifecycleMainService } from '../../platform/lifecycle/electron-main/lifecycleMainService.js';
 import { ILogService } from '../../platform/log/common/log.js';
@@ -27,6 +29,7 @@ import { ConnEdits } from './connEdits.js';
 import { AGENT_SCRIPT, AGENT_STYLE, CONN_LINK, painter } from './connPage.js';
 import { ConnPanel } from './connPanel.js';
 import { ConnRewriter } from './connRewriter.js';
+import { ConnTabs } from './connTabs.js';
 
 type Listener = (...args: unknown[]) => void;
 type ModuleLoader = { _load(request: string, parent: { filename?: string } | undefined, isMain: boolean): unknown };
@@ -193,6 +196,9 @@ export class ConnAgentView extends Disposable {
 	/** The editor windows asking whether to trust their folder, and what Conn last said about it. */
 	private readonly trustAsked = new Map<Electron.BrowserWindow, DeferredPromise<{ restricted: boolean }>>();
 	private readonly trusted = new WeakMap<ConnPanel, string>();
+	private readonly tabs: ConnTabs;
+	/** The browser tab to point at something in, until the chat is there to take that. */
+	private readonly toPick = new WeakMap<Electron.BrowserWindow, string>();
 	private readonly rewriter = new ConnRewriter();
 	private readonly edits = new ConnEdits(chat => this.chats.get(chat)?.folder, path => this.tellEditors(ConnEvent.Editing, path), edited => this.tellEditors(ConnEvent.Edited, edited));
 
@@ -201,13 +207,22 @@ export class ConnAgentView extends Disposable {
 		@ILifecycleMainService private readonly lifecycleMainService: ILifecycleMainService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
 		@IStateService private readonly stateService: IStateService,
+		@IBrowserViewMainService browserViews: IBrowserViewMainService,
 		@ILogService private readonly logService: ILogService
 	) {
 		super();
 
+		this.tabs = new ConnTabs(browserViews, chat => {
+			const window = this.chats.get(chat)?.panel?.host;
+			const id = window && !window.isDestroyed() ? windowsMainService.getWindows().find(({ win }) => win === window)?.id : undefined;
+			return window && id !== undefined ? { window, id } : undefined;
+		}, host => this.colors.get(host));
+
 		const root = process.env['CONN_APP_ROOT'] || (environmentMainService.isBuilt ? join(environmentMainService.appRoot, '..', 'conn', 'app.asar') : join(environmentMainService.appRoot, '..', 'conn'));
 		// Conn knows its pages by their address, in which Chromium writes the drive large and VS Code small.
 		this.root = isWindows ? root.replace(/^[a-z]:/, drive => drive.toUpperCase()) : root;
+		// Agents work in the editor's browser too, with what Conn puts in the pages of its own.
+		BrowserSession.preloads.add(join(this.root, 'src', 'main', 'page-script.js'));
 		// The app has the folder Conn has always had. A build run from its source keeps away from that.
 		this.userData = environmentMainService.isBuilt ? environmentMainService.userDataPath : join(environmentMainService.userDataPath, 'conn-agent');
 
@@ -228,9 +243,13 @@ export class ConnAgentView extends Disposable {
 		on(ConnRequest.SettingsClosed, event => { const window = windowOf(event); if (window) { this.sections.delete(window); this.gone(window, ConnPage.Settings); } });
 		on(ConnRequest.Agent, (_event, folder: string | undefined) => this.showAgent(folder));
 		on(ConnRequest.NewChat, event => panelOf(event)?.run('window.connChat.newChat()'));
-		on(ConnRequest.OpenChat, (event, id: string) => { const panel = panelOf(event); return panel && this.openChat(panel, id); });
+		on(ConnRequest.ShowChat, (event, key: string) => panelOf(event)?.run(`window.connChat.open(${JSON.stringify({ key })})`));
+		on(ConnRequest.CloseChat, (event, key: string) => panelOf(event)?.run(`window.connChat.close(${JSON.stringify(key)})`));
 		on(ConnRequest.Code, (event, code: IConnCode[]) => { const window = windowOf(event); if (window) { this.code.set(window, [...this.code.get(window) ?? [], ...code]); this.addCode(window); } });
 		handle(ConnRequest.Picture, async (event, page: ConnPage) => panelOf(event, page)?.picture());
+		handle(ConnRequest.OpenChat, async (event, id: string) => { const panel = panelOf(event); return !!panel && this.openChat(panel, id); });
+		handle(ConnRequest.OpenChats, async event => panelOf(event)?.open);
+		handle(ConnRequest.Pick, async (event, id: string) => { const window = windowOf(event); return window && (this.toPick.set(window, id), this.pick(window)); });
 		handle(ConnRequest.Chats, async event => { const panel = panelOf(event); return panel ? this.chatsOf(panel) : []; });
 		handle(ConnRequest.MoveChat, async event => { const panel = panelOf(event); return panel && this.moveChat(panel); });
 		handle(ConnRequest.Rewrite, async (_event, request: IConnRewrite) => {
@@ -412,6 +431,7 @@ export class ConnAgentView extends Disposable {
 			return;
 		}
 		this.colors.set(host, colors);
+		this.tabs.colored(host);
 		for (const panel of this.pages(host)) {
 			const dark = panel.dark;
 			await panel.setColors(colors);
@@ -482,6 +502,7 @@ export class ConnAgentView extends Disposable {
 		}
 		if (page === ConnPage.Chat) {
 			this.addCode(host);
+			this.pick(host);
 			this.tellTrust(panel);
 		}
 	}
@@ -584,12 +605,38 @@ export class ConnAgentView extends Disposable {
 			.sort((a, b) => b.at - a.at);
 	}
 
-	private async openChat(panel: ConnPanel, id: string): Promise<void> {
+	private async openChat(panel: ConnPanel, id: string): Promise<boolean> {
 		const session = (await this.sessionsOf(panel)).find(session => session.id === id);
 		if (session) {
-			await panel.run(`window.connChat.open(${JSON.stringify(session)})`);
+			await panel.run(`window.connChat.openTab(${JSON.stringify(session)})`);
+		}
+		return !!session;
+	}
+
+	/** Has the person point at something in a tab of the browser, and puts it with what is being written in the chat. */
+	private async pick(host: Electron.BrowserWindow): Promise<string | undefined> {
+		const panel = this.panels[ConnPage.Chat].get(host);
+		await panel?.loaded;
+		const id = this.toPick.get(host);
+		if (!panel || !id) {
+			return undefined; // the chat is on its way, and this comes again with it
+		}
+		this.toPick.delete(host);
+		const chat = await panel.run<{ key: string }>('window.connIde.chat()');
+		if (!chat) {
+			return undefined;
+		}
+		host.webContents.send(ConnEvent.Picking, true);
+		const picked = await this.ask<{ hit?: unknown; shotPath?: string; error?: string } | null>('editor:pick', { chat: chat.key, id });
+		if (host.isDestroyed()) {
+			return undefined;
+		}
+		host.webContents.send(ConnEvent.Picking, false);
+		if (picked?.hit) {
+			await panel.run(`window.addAttachment(${JSON.stringify(picked.hit)}, ${JSON.stringify(picked.shotPath ?? null)})`);
 			panel.focus();
 		}
+		return picked?.error;
 	}
 
 	/** The chat may have to open first, for which the code waits. */
@@ -614,7 +661,7 @@ export class ConnAgentView extends Disposable {
 		if (chat && session) {
 			await this.ask('agent:reset', { chat: chat.key, idleOnly: true });
 			await this.agent?.webContents.executeJavaScript(`window.connRail?.refresh(); window.connChat.open(${JSON.stringify(session)})`);
-			await panel.run('window.connChat.newChat()');
+			await panel.run(`window.connChat.close(${JSON.stringify(chat.key)})`);
 		}
 		return undefined;
 	}
@@ -837,7 +884,8 @@ export class ConnAgentView extends Disposable {
 				}
 				return link.hostname === 'has' ? { ok: true } : tell(ConnEvent.Open, { path, line: Number(args.get('line')) || undefined } satisfies IConnOpen);
 			}
-			case 'title': return tell(ConnEvent.Title, args.get('title'));
+			case 'chats': return tell(ConnEvent.OpenChats, panel.open = JSON.parse(args.get('list')!));
+			case 'pick': return tell(ConnEvent.Pick);
 			case 'browse': return tell(ConnEvent.Browse, args.get('url'));
 			case 'run': return tell(ConnEvent.Run, args.get('command'));
 			case 'review': return tell(ConnEvent.Review);
@@ -926,6 +974,7 @@ export class ConnAgentView extends Disposable {
 			// Conn takes the names of the app and of Electron out of this, or Google refuses its sign-ins. Here the
 			// app has another name, and what Conn makes of it is for Conn's pages only (see below).
 			userAgentFallback: electron.app.userAgentFallback.replace(/\S+(?= Chrome\/)/, `conn/${version}`),
+			editorTabs: this.tabs,
 			exit: () => this.logService.info('[conn] asked to exit, which is the editor\'s to do')
 		});
 
@@ -1058,8 +1107,12 @@ export class ConnAgentView extends Disposable {
 			Object.defineProperty(contents, 'mainFrame', { configurable: true, get: () => standIn });
 			this.answers.complete();
 			await Promise.race([this.agentWanted.p, timeout(LONGEST_WAIT)]);
-			delete (contents as { mainFrame?: unknown }).mainFrame;
-			return window.isDestroyed() ? undefined : load(file, options);
+			if (window.isDestroyed()) {
+				return;
+			}
+			// Until then the page on its way in has no address, and what a chat asked meanwhile would be refused.
+			contents.once('did-navigate', () => delete (contents as { mainFrame?: unknown }).mainFrame);
+			return load(file, options);
 		};
 		this.remember();
 	}

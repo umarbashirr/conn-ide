@@ -212,7 +212,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			) {
 				this.notificationService.info(localize('browser.networkFilteringEnabled', "Agent access to browser tabs was revoked because network filtering was enabled."));
 			}
-			if (e.affectsConfiguration(BrowserMaxHistoryEntriesSettingId) || e.affectsConfiguration(BrowserUserAgentSettingId) || e.affectsConfiguration(BrowserRemoteProxyEnabledSettingId)) {
+			if (e.affectsConfiguration('workbench.browser.dataStorage') || e.affectsConfiguration(BrowserMaxHistoryEntriesSettingId) || e.affectsConfiguration(BrowserUserAgentSettingId) || e.affectsConfiguration(BrowserRemoteProxyEnabledSettingId)) {
 				void this._updateWindowConfiguration();
 			}
 		}));
@@ -971,11 +971,23 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			keybindings: this._getKeybindings(),
 			aiFeaturesDisabled: !this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled),
 			userAgent: this._getUserAgent(),
+			newTabSession: this._getNewTabSession(),
 			maxHistoryEntries: this.configurationService.getValue<number>(BrowserMaxHistoryEntriesSettingId),
 			remoteNetworks: this._getRemoteNetworks(trustedRoots, trustAllFiles),
 			trustedLocalFileRoots: trustedRoots.filter(root => root.scheme === Schemas.file).map(root => root.fsPath),
 			trustAllLocalFiles: trustAllFiles,
 		});
+	}
+
+	/** What {@link _resolveViewSession} comes to for a tab of the person's. One on a remote network is not opened from the main process. */
+	private _getNewTabSession(): IBrowserViewSessionOptions | undefined {
+		const session = this._resolveSessionRequest({ type: 'user' });
+		if (getBrowserViewSessionNetwork(session)) {
+			return undefined;
+		}
+		const keeps = session.scope === BrowserViewStorageScope.Global || session.scope === BrowserViewStorageScope.Workspace;
+		const trusted = this.workspaceContextService.getWorkbenchState() === WorkbenchState.EMPTY || this.workspaceTrustManagementService.isWorkspaceTrusted();
+		return keeps && !trusted ? { scope: BrowserViewStorageScope.Ephemeral } : session;
 	}
 
 	/** Returns the configured user agent, or `undefined` when it matches the default so views keep following Electron's. */

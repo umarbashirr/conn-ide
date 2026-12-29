@@ -6,7 +6,7 @@
 import electron from 'electron';
 import { DeferredPromise } from '../../base/common/async.js';
 import { SCAN_CODE_STR_TO_EVENT_KEY_CODE } from '../../base/common/keyCodes.js';
-import { ConnEvent, ConnPage, IConnKey, IConnColors, IConnPlacement } from '../../platform/conn/common/conn.js';
+import { ConnEvent, ConnPage, IConnColors, IConnKey, IConnOpenChats, IConnPlacement } from '../../platform/conn/common/conn.js';
 import { PANEL_SCRIPT, PANEL_STYLE, painter, SETTINGS_SCRIPT, SETTINGS_STYLE } from './connPage.js';
 
 /** Shortcuts for the text one is typing, which stay with the chat. */
@@ -19,6 +19,8 @@ const TYPING = /^(?:[acvxzy]|arrow\w+|home|end|enter|backspace|delete|control|sh
 export class ConnPanel {
 
 	folder: string | undefined;
+	/** The chats open in it, as it said last. */
+	open: IConnOpenChats | undefined;
 	/** The section of the settings to load with. */
 	section = '';
 

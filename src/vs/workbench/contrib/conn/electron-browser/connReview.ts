@@ -5,7 +5,7 @@
 
 import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { autorun, constObservable, IObservable, IReader, observableValue, ValueWithChangeEventFromObservable } from '../../../../base/common/observable.js';
 import { isEqual } from '../../../../base/common/resources.js';
@@ -14,7 +14,6 @@ import { generateUuid } from '../../../../base/common/uuid.js';
 import { IRange } from '../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../editor/common/model.js';
 import { ITextModelService } from '../../../../editor/common/services/resolverService.js';
-import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
 import { ConnEvent, IConnEdited } from '../../../../platform/conn/common/conn.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
@@ -26,6 +25,7 @@ import { IMultiDiffSourceResolverService, MultiDiffEditorItem } from '../../mult
 import { ChatEditingModifiedDocumentEntry } from '../../chat/browser/chatEditing/chatEditingModifiedDocumentEntry.js';
 import { ChatUserAction } from '../../chat/common/chatService/chatService.js';
 import { ChatEditKind, IChatEditingService, IChatEditReviewSession, ModifiedFileEntryState } from '../../chat/common/editing/chatEditingService.js';
+import { onConnEvent } from './connEvents.js';
 
 /** All of it in one editor. */
 export const CONN_REVIEW = URI.from({ scheme: 'conn-review', path: '/' });
@@ -100,14 +100,14 @@ class ConnReviewService extends Disposable implements IConnReviewService, IChatE
 			resolveDiffSource: async () => ({ resources: new ValueWithChangeEventFromObservable(resources) })
 		}));
 
-		this.listen(ConnEvent.Editing, (path: string) => {
+		this._register(onConnEvent(ConnEvent.Editing, (path: string) => {
 			const uri = URI.file(path);
 			if (this.contextService.isInsideWorkspace(uri)) {
 				this.writing.set(uri, (this.writing.get(uri) ?? 0) + 1);
 				this.getEntry(uri)?.startExternalEdit();
 			}
-		});
-		this.listen(ConnEvent.Edited, (edited: IConnEdited) => {
+		}));
+		this._register(onConnEvent(ConnEvent.Edited, (edited: IConnEdited) => {
 			const uri = URI.file(edited.path);
 			const left = (this.writing.get(uri) ?? 0) - 1;
 			if (left > 0) {
@@ -118,13 +118,7 @@ class ConnReviewService extends Disposable implements IConnReviewService, IChatE
 			if (this.contextService.isInsideWorkspace(uri)) {
 				this.sequencer.queue(() => this.edited(uri, edited)).catch(error => this.logService.error(`[conn] no review of ${uri}`, error));
 			}
-		});
-	}
-
-	private listen<T>(event: ConnEvent, handler: (arg: T) => void): void {
-		const listener = (_event: unknown, arg: unknown) => handler(arg as T);
-		ipcRenderer.on(event, listener);
-		this._register(toDisposable(() => ipcRenderer.removeListener(event, listener)));
+		}));
 	}
 
 	getEntry(uri: URI): ConnReviewEntry | undefined {

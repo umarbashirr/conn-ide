@@ -27,7 +27,7 @@ fs.writeFileSync(at('home/.zshrc'), '');
 fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({
 	onboarding: { done: true, step: 0, version: 1 }, tours: { off: true },
 	// One of them is about what agents may do unasked, and one about being asked.
-	agent: { mode: which === 'edits' ? 'bypass' : 'ask' }
+	agent: { mode: which === 'edits' ? 'bypass' : 'ask', ...(process.env.CONN_AGENT && { provider: process.env.CONN_AGENT }) }
 }));
 
 export const env = { ...process.env, HOME: at('home') };
@@ -53,6 +53,16 @@ const api = spawn(process.execPath, [path.join(verify, 'claude-api.mjs'), projec
 export const apiPid = api.pid;
 const port = await until(() => /listening (\d+)/.exec(read(at('api.log')))?.[1], 'the stand-in API');
 Object.assign(env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-ant-conn-verify', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
+
+// CONN_AGENT=codex: the same with Codex, whose stand-in is another.
+export const codex = process.env.CONN_AGENT === 'codex';
+if (codex) {
+	const theirs = spawn(process.execPath, [path.join(connRoot, 'scripts/fake-responses-api.mjs'), at('codex.jsonl')], { cwd: tmp, env, stdio: ['ignore', fs.openSync(at('codex.log'), 'w'), 'inherit'] });
+	theirs.unref();
+	const port = await until(() => /port (\d+)/.exec(read(at('codex.log')))?.[1], 'the stand-in for Codex');
+	fs.mkdirSync(at('home/.codex'));
+	fs.writeFileSync(at('home/.codex/config.toml'), `model_provider = "fake"\n[model_providers.fake]\nname = "fake"\nbase_url = "http://127.0.0.1:${port}/v1"\nwire_api = "responses"\nrequest_max_retries = 0\nstream_max_retries = 0\n[features]\nplugins = false\n`);
+}
 
 const sweep = () => {
 	for (const pid of fs.readdirSync('/proc').filter((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid)) {

@@ -36,14 +36,125 @@
 	cursor: pointer;
 }
 
-/* The chat's tab: a speech bubble (Codicon.comment) before its name. */
-.monaco-workbench .part.auxiliarybar > .title .composite-bar .action-item .action-label.composite-workbench-view-conn::before {
-	position: relative !important;
-	left: 0 !important;
-	top: 3px;
-	content: '\ea6b';
-	margin-right: 6px;
-	font: 16px/1 codicon;
+/* The tabs of the chats, in the title over them. */
+.monaco-workbench .pane-composite-part > .title > .conn-tabs {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 2px;
+	min-width: 60px;
+	padding-left: 6px;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.conn-tab {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 6px;
+	box-sizing: border-box;
+	min-width: 104px;
+	max-width: 190px;
+	height: 24px;
+	padding: 0 4px 0 9px;
+	border-radius: 5px;
+	color: var(--vscode-panelTitle-inactiveForeground);
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.conn-tab:hover {
+	color: var(--vscode-sideBarTitle-foreground);
+}
+
+.conn-tab.checked {
+	background: color-mix(in srgb, var(--vscode-sideBarTitle-foreground) 10%, transparent);
+	color: var(--vscode-sideBarTitle-foreground);
+	outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+
+.conn-tab:not(.checked):hover {
+	outline: 1px dashed var(--vscode-contrastActiveBorder, transparent);
+	outline-offset: -1px;
+}
+
+.conn-tab:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* On another view of the same side, none of them is on show. */
+.title:not(.conn-on-show) > .conn-tabs > .conn-tab.checked {
+	background: none;
+	color: var(--vscode-panelTitle-inactiveForeground);
+}
+
+.conn-tab > .conn-tab-title {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.conn-tab > .conn-tab-state {
+	flex: none;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+.conn-tab > .conn-tab-state.waiting,
+.conn-tab > .conn-tab-state.finished {
+	font-size: 8px;
+}
+
+.conn-tab > .conn-tab-state.waiting {
+	color: var(--vscode-editorWarning-foreground);
+}
+
+.conn-tab > .conn-tab-state.finished {
+	color: var(--vscode-textLink-foreground);
+}
+
+.conn-tab > .conn-tab-close {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	padding: 0;
+	border: 0;
+	border-radius: 3px;
+	background: none;
+	color: inherit;
+	font-size: 12px;
+	line-height: 16px;
+	opacity: 0;
+	cursor: pointer;
+}
+
+.conn-tab.checked > .conn-tab-close,
+.conn-tab:hover > .conn-tab-close,
+.conn-tab:focus-within > .conn-tab-close {
+	opacity: 1;
+}
+
+.conn-tab > .conn-tab-close:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+/* They are what the part would have one tab, or a name, for. */
+.title.has-conn-tabs > .composite-bar-container .action-item:has(> .composite-workbench-view-conn),
+.title.has-conn-tabs.conn-on-show > .title-label,
+.title.has-conn-tabs:not(.has-composite-bar, .conn-on-show) > .conn-tabs {
+	display: none !important;
+}
+
+.monaco-workbench .part.auxiliarybar > .title.has-conn-tabs > .composite-bar-container {
+	flex: 0 0 auto;
+}
+
+.monaco-workbench .auxiliarybar.part.pane-composite-part > .composite.title.has-conn-tabs > .title-actions {
+	flex: 1 0 116px; /* what a new chat, the past ones and the menu take: with less they go into the menu */
 }
 
 .conn-switch {

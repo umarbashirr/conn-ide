@@ -33,6 +33,8 @@ export interface IConnColors {
 	/** Styles for the agent window and Conn's settings, and the color behind it. None when Conn has those colors itself. */
 	readonly agent?: string;
 	readonly ground?: string;
+	/** What says that an agent uses a page of the browser, by the names Conn's `overlay.html` has for them. */
+	readonly overlay?: { readonly [name: string]: string };
 }
 
 /** A file an agent has finished with. Without `before` there is nothing to review: it did not change, or cannot be put back. */
@@ -100,6 +102,24 @@ export interface IConnChat {
 	readonly current?: boolean;
 }
 
+/** A chat the window has open, in a tab. */
+export interface IConnOpenChat {
+	/** Its name in the page. A page that loads again has others. */
+	readonly key?: string;
+	/** Its id, from the first message on. */
+	readonly session?: string;
+	readonly title: string;
+	readonly state?: 'working' | 'waiting' | 'finished';
+}
+
+export interface IConnOpenChats {
+	readonly chats: readonly IConnOpenChat[];
+	/** The key of the one on show. */
+	readonly active: string;
+	/** Which page has them. One that loads again is another, and has none of those there were. */
+	readonly page: number;
+}
+
 /** A key pressed in a page of Conn's that is not for that page. */
 export interface IConnKey {
 	readonly page: ConnPage;
@@ -131,8 +151,16 @@ export const enum ConnRequest {
 	NewChat = 'vscode:connNewChat',
 	/** Answers with the folder's chats as IConnChat[], the newest first. */
 	Chats = 'vscode:connChats',
-	/** Opens the chat with this id. */
+	/** Opens the chat with this id, and answers whether there is one. */
 	OpenChat = 'vscode:connOpenChat',
+	/** Answers with the IConnOpenChats there are, for a window that loads again beside a page that did not. */
+	OpenChats = 'vscode:connWhichChats',
+	/** Goes to the open chat with this key. */
+	ShowChat = 'vscode:connShowChat',
+	/** Puts it away. An agent at work in it stops. */
+	CloseChat = 'vscode:connCloseChat',
+	/** Lets the person point at something in the browser tab with this id, for the chat. The same again calls that off. Answers why not, if so. */
+	Pick = 'vscode:connPick',
 	/** Puts the IConnCode[] it carries with what is being written in this window's chat. */
 	Code = 'vscode:connCode',
 	/** Goes on with this window's chat in the agent window. Answers with why not, if it cannot. */
@@ -149,8 +177,12 @@ export const enum ConnEvent {
 	Reveal = 'vscode:connReveal',
 	/** Conn did not start. Carries the reason. */
 	Failed = 'vscode:connFailed',
-	/** The chat has this name now. */
-	Title = 'vscode:connTitle',
+	/** Which chats are open. Carries IConnOpenChats. */
+	OpenChats = 'vscode:connOpenChats',
+	/** Pointing at something was asked for in the chat. */
+	Pick = 'vscode:connAskPick',
+	/** Whether the person is pointing at something. */
+	Picking = 'vscode:connPicking',
 	/** Carries an IConnKey. */
 	Key = 'vscode:connKey',
 	/** An agent is about to write a file. Carries its path. */
@@ -167,6 +199,8 @@ export const enum ConnEvent {
 	ChooseTheme = 'vscode:connChooseTheme',
 	/** A link was clicked in the chat. Carries its address. */
 	Browse = 'vscode:connBrowse',
+	/** An agent is at work in a tab of the browser. Carries its id. */
+	ShowTab = 'vscode:connShowTab',
 	/** A command in the chat is to be run. Carries it. */
 	Run = 'vscode:connRun',
 	/** The chat's folder is to be asked about. Carries an IConnTrustNotice, and ConnRequest.Trust is the answer. */

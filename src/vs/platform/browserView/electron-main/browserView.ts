@@ -79,6 +79,7 @@ export class BrowserView extends Disposable {
 
 	private _wantsVisibility = false;
 	private _hasBeenLaidOut = false;
+	private _lastLayout: IBrowserViewBounds | undefined;
 	private readonly _captureGate = this._register(new BrowserViewCaptureGate());
 
 	private static readonly MAX_CONSOLE_LOG_ENTRIES = 1000;
@@ -100,6 +101,10 @@ export class BrowserView extends Disposable {
 
 	private readonly _onDidChangeFocus = this._register(new Emitter<IBrowserViewFocusEvent>());
 	readonly onDidChangeFocus: Event<IBrowserViewFocusEvent> = this._onDidChangeFocus.event;
+
+	private readonly _onDidPlace = this._register(new Emitter<void>());
+	/** The workbench gave it another place, or showed or hid it. */
+	readonly onDidPlace: Event<void> = this._onDidPlace.event;
 
 	private readonly _onDidChangeVisibility = this._register(new Emitter<IBrowserViewVisibilityEvent>());
 	readonly onDidChangeVisibility: Event<IBrowserViewVisibilityEvent> = this._onDidChangeVisibility.event;
@@ -836,7 +841,20 @@ export class BrowserView extends Disposable {
 		this._captureGate.applyChange(() => this._layout(bounds));
 	}
 
+	/** Puts the view back where the workbench has it, after someone borrowed it. */
+	putBack(): void {
+		if (!this._isDisposed) {
+			this._view.setVisible(this._wantsVisibility && this._hasBeenLaidOut);
+			if (this._lastLayout) {
+				this._layout(this._lastLayout);
+			} else {
+				this._view.setBounds({ x: 0, y: 0, width: 1024, height: 768 });
+			}
+		}
+	}
+
 	private _layout(bounds: IBrowserViewBounds): void {
+		this._lastLayout = bounds;
 		if (this._currentWindow?.win?.id !== bounds.windowId) {
 			const newWindow = this._windowById(bounds.windowId);
 			if (newWindow) {
@@ -864,6 +882,7 @@ export class BrowserView extends Disposable {
 		if (this._wantsVisibility && !this._view.getVisible()) {
 			this._view.setVisible(true);
 		}
+		this._onDidPlace.fire();
 	}
 
 	setBrowserZoomIndex(zoomIndex: number): void {
@@ -901,6 +920,7 @@ export class BrowserView extends Disposable {
 
 		this._wantsVisibility = visible;
 		this._onDidChangeVisibility.fire({ visible });
+		this._onDidPlace.fire();
 	}
 
 	/**

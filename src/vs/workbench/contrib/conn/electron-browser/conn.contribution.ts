@@ -14,7 +14,6 @@ import { autorun, observableValue } from '../../../../base/common/observable.js'
 import { Schemas } from '../../../../base/common/network.js';
 import { basename } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
-import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
 import { EditorAction2 } from '../../../../editor/browser/editorExtensions.js';
 import { ICodeEditor } from '../../../../editor/browser/editorBrowser.js';
 import { Range } from '../../../../editor/common/core/range.js';
@@ -29,23 +28,30 @@ import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment } from '../../../services/statusbar/browser/statusbar.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ViewPane } from '../../../browser/parts/views/viewPane.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
+import { FocusedViewContext } from '../../../common/contextkeys.js';
 import { Extensions, IViewContainersRegistry, IViewsRegistry, ViewContainerLocation } from '../../../common/views.js';
 import { EditorsOrder } from '../../../common/editor.js';
+import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { IBrowserViewWorkbenchService } from '../../browserView/common/browserView.js';
+import { BROWSER_EDITOR_ACTIVE, BrowserEditor, CONTEXT_BROWSER_HAS_ERROR, CONTEXT_BROWSER_HAS_URL } from '../../browserView/electron-browser/browserEditor.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { ITextFileService } from '../../../services/textfile/common/textfiles.js';
 import { IViewsService } from '../../../services/views/common/viewsService.js';
 import { VIEWLET_ID as SCM_VIEW_ID } from '../../scm/common/scm.js';
 import { ITerminalService } from '../../terminal/browser/terminal.js';
+import { onConnEvent } from './connEvents.js';
 import { CONN_REVIEW, IConnReviewService } from './connReview.js';
 import { ConnRewriteController } from './connRewrite.js';
-import { CONN_CONTAINER_ID, CONN_VIEW_ID, IConnService } from './connService.js';
+import { ConnChatTabs } from './connChatTabs.js';
+import { CONN_CONTAINER_ID, CONN_VIEW_ID, IConnService, NEW_CHAT } from './connService.js';
 import { CONN_SETTINGS_ID } from './connSettings.js';
 import { ConnSurface } from './connSurface.js';
 import './connTrust.js';
@@ -57,6 +63,7 @@ const category = localize2('conn', "Conn");
 class ConnChatView extends ViewPane {
 
 	private surface: ConnSurface | undefined;
+	private readonly tabs = this._register(new MutableDisposable<ConnChatTabs>());
 
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
@@ -64,12 +71,19 @@ class ConnChatView extends ViewPane {
 		const element = append(container, $('.conn-surface', { tabindex: -1 }));
 		surface.dock(element);
 		this._register(toDisposable(() => surface.undock(element)));
+		this._register(this.onDidChangeBodyVisibility(visible => this.tabs.value?.setShown(visible)));
 		this._register(this.onDidChangeBodyVisibility(() => surface.layout()));
 		this._register(this.instantiationService.invokeFunction(accessor => accessor.get(IWorkbenchLayoutService)).hideAuxiliaryBarMaximize());
 	}
 
 	protected override layoutBody(height: number, width: number): void {
 		super.layoutBody(height, width);
+		// The title of the part it is in, which it is in only by now, and can be moved to another.
+		const title = this.element.closest('.part')?.querySelector<HTMLElement>(':scope > .title');
+		if (title && title !== this.tabs.value?.title) {
+			this.tabs.value = this.instantiationService.createInstance(ConnChatTabs, title);
+			this.tabs.value.setShown(this.isBodyVisible());
+		}
 		this.surface?.layout();
 	}
 
@@ -79,11 +93,10 @@ class ConnChatView extends ViewPane {
 	}
 }
 
-const NEW_CHAT = localize('conn.chat.new', "New Chat");
 const LONGEST_TITLE = 32;
 const chatTitle = observableValue('connChatTitle', NEW_CHAT);
 const name = localize2('conn.chat', "Conn Chat");
-// The tab over the chat has the chat's name.
+// Where the chat has a name and not its tabs, it is the name of the one on show.
 const title = { original: name.original, get value() { return chatTitle.get(); } };
 const container = Registry.as<IViewContainersRegistry>(Extensions.ViewContainersRegistry).registerViewContainer({
 	id: CONN_CONTAINER_ID,
@@ -140,12 +153,75 @@ registerAction2(class extends Action2 {
 		const items = service.chats().then(chats => chats.map(({ id, title, at, current }) => ({
 			id,
 			label: title,
-			description: current ? localize('conn.chats.current', "On show") : at ? fromNow(at, true) : undefined
+			description: current ? localize('conn.chats.current', "On show") : service.open.chats.some(({ session }) => session === id) ? localize('conn.chats.open', "Open") : at ? fromNow(at, true) : undefined
 		})));
 		const picked = await accessor.get(IQuickInputService).pick(items, { placeHolder: localize('conn.chats.pick', "Chats in this folder"), matchOnDescription: true });
 		if (picked) {
 			await service.openChat(picked.id);
 		}
+	}
+});
+
+const IN_CHAT = FocusedViewContext.isEqualTo(CONN_VIEW_ID);
+
+registerAction2(class extends Action2 {
+	constructor() {
+		super({
+			id: 'conn.closeChat', title: localize2('conn.closeChat', "Close Chat"), category, f1: true,
+			keybinding: { weight: KeybindingWeight.WorkbenchContrib + 1, primary: KeyMod.CtrlCmd | KeyCode.KeyW, when: IN_CHAT }
+		});
+	}
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const { open } = accessor.get(IConnService);
+		if (open.active) {
+			await open.close(open.active);
+		}
+	}
+});
+
+for (const next of [true, false]) {
+	registerAction2(class extends Action2 {
+		constructor() {
+			super({
+				id: next ? 'conn.nextChat' : 'conn.previousChat', title: next ? localize2('conn.nextChat', "Next Chat") : localize2('conn.previousChat', "Previous Chat"), category, f1: true,
+				keybinding: { weight: KeybindingWeight.WorkbenchContrib + 1, primary: KeyMod.CtrlCmd | (next ? KeyCode.PageDown : KeyCode.PageUp), when: IN_CHAT }
+			});
+		}
+		async run(accessor: ServicesAccessor): Promise<void> {
+			const service = accessor.get(IConnService);
+			await service.open.showNext(next ? 1 : -1);
+			await service.focusChat();
+		}
+	});
+}
+
+const PICKING = new RawContextKey<boolean>('connPicking', false, localize('connPicking', "Whether something in the browser is being pointed at for the chat"));
+const PICK_ID = 'conn.pickElement';
+
+registerAction2(class extends Action2 {
+	constructor() {
+		const loaded = ContextKeyExpr.and(BROWSER_EDITOR_ACTIVE, CONTEXT_BROWSER_HAS_URL, CONTEXT_BROWSER_HAS_ERROR.negate());
+		super({
+			id: PICK_ID,
+			title: localize2('conn.pickElement', "Point at an Element for the Chat"),
+			icon: Codicon.inspect,
+			category,
+			f1: true,
+			precondition: loaded,
+			toggled: PICKING,
+			menu: { id: MenuId.BrowserActionsToolbar, group: 'navigation', order: 1 },
+			keybinding: { weight: KeybindingWeight.WorkbenchContrib + 50, primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyC, when: loaded }
+		});
+	}
+	async run(accessor: ServicesAccessor, from?: unknown): Promise<void> {
+		const service = accessor.get(IConnService);
+		const { activeEditorPane, visibleEditorPanes } = accessor.get(IEditorService);
+		const pane = [from, activeEditorPane, ...visibleEditorPanes].find(pane => pane instanceof BrowserEditor);
+		if (!pane?.model?.url) {
+			accessor.get(INotificationService).info(localize('conn.pick.none', "Open a page in the browser first, then point at something in it."));
+			return;
+		}
+		await service.pick(pane.model.id);
 	}
 });
 
@@ -328,8 +404,8 @@ class ConnContribution extends Disposable implements IWorkbenchContribution {
 		@IConnService connService: IConnService
 	) {
 		super();
-		this._register(connService.onDidChangeTitle(() => {
-			const title = connService.title ?? NEW_CHAT;
+		this._register(connService.open.onDidChange(() => {
+			const title = connService.open.active?.title || NEW_CHAT;
 			chatTitle.set(title.length > LONGEST_TITLE ? `${title.slice(0, LONGEST_TITLE).trimEnd()}…` : title, undefined);
 		}));
 		this._register(actionViewItemService.register(MenuId.TitleBarAdjacentCenter, SWITCH_ID, (action, _options, instantiationService) => instantiationService.createInstance(ConnSwitch, action)));
@@ -350,7 +426,9 @@ class ConnReviewContribution extends Disposable implements IWorkbenchContributio
 		@IStatusbarService statusbarService: IStatusbarService,
 		@IEditorService editorService: IEditorService,
 		@ICommandService commandService: ICommandService,
-		@ITerminalService terminalService: ITerminalService
+		@ITerminalService terminalService: ITerminalService,
+		@IBrowserViewWorkbenchService browserService: IBrowserViewWorkbenchService,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService
 	) {
 		super();
 
@@ -378,20 +456,26 @@ class ConnReviewContribution extends Disposable implements IWorkbenchContributio
 			}
 		}));
 
-		const listen = (event: ConnEvent, handler: (arg: unknown) => void) => {
-			const listener = (_event: unknown, arg: unknown) => handler(arg);
-			ipcRenderer.on(event, listener);
-			this._register(toDisposable(() => ipcRenderer.removeListener(event, listener)));
-		};
+		const listen = (event: ConnEvent, handler: (arg: unknown) => void) => this._register(onConnEvent(event, handler));
 		listen(ConnEvent.Open, arg => {
 			const { path, line } = arg as IConnOpen;
 			editorService.openEditor({ resource: URI.file(path), options: line ? { selection: { startLineNumber: line, startColumn: 1 } } : {} });
 		});
 		listen(ConnEvent.Review, () => commandService.executeCommand(REVIEW_ID));
 		listen(ConnEvent.Move, () => connService.moveChat());
+		listen(ConnEvent.Pick, () => commandService.executeCommand(PICK_ID));
+		const picking = PICKING.bindTo(contextKeyService);
+		listen(ConnEvent.Picking, now => picking.set(!!now));
 		listen(ConnEvent.ShowSettings, section => commandService.executeCommand(CONN_SETTINGS_ID, section));
 		listen(ConnEvent.ChooseTheme, () => commandService.executeCommand('workbench.action.selectTheme'));
 		listen(ConnEvent.Browse, url => commandService.executeCommand('workbench.action.browser.open', String(url)));
+		listen(ConnEvent.ShowTab, id => {
+			const tab = browserService.getKnownBrowserViews().get(String(id));
+			if (tab) {
+				const group = editorGroupsService.groups.find(group => group.contains(tab));
+				editorService.openEditor(tab, { preserveFocus: true, pinned: true }, group);
+			}
+		});
 		listen(ConnEvent.Run, async command => {
 			const terminal = await terminalService.getActiveOrCreateInstance({ acceptsInput: true });
 			await terminalService.revealTerminal(terminal);

@@ -224,7 +224,8 @@ export class BrowserViewDebugger extends Disposable {
 		return toDisposable(() => this._interceptors.delete(interceptor));
 	}
 
-	private ensureAttached(): void {
+	/** Attaches Electron's debugger, unless it is. Whoever else uses it does so through here, or this one never hears of a message. */
+	ensureAttached(): void {
 		if (this._isDisposed) {
 			throw new Error('Browser view debugger is disposed');
 		}

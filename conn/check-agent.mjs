@@ -23,7 +23,7 @@ await run(async (page) => {
 	await page.locator('.monaco-editor .view-line', { hasText: 'Your cart' }).waitFor();
 
 	const mode = (name) => page.locator('.conn-switch button', { hasText: name });
-	const tab = (name) => page.locator('.part.auxiliarybar .action-item.checked', { hasText: name });
+	const tab = (name) => page.locator('.part.auxiliarybar .conn-tab.checked', { hasText: name });
 	const docked = async () => { const p = await placed(); return p.visible && p.at.x > p.width / 2 && p.at.x + p.at.width <= p.width && p.at.height > p.height / 2; };
 	const shown = (at) => at.evaluate(() => ['[data-slot=spaces-rail]', '#window-controls', '[data-head-right]', '[data-starter-prompts]', '#boot'].filter((s) => document.querySelector(s)?.offsetWidth).join());
 
@@ -141,7 +141,8 @@ await run(async (page) => {
 	await check('a new chat, and the last one again from the list', async () => {
 		await page.locator('.part.auxiliarybar .title-actions .action-label.codicon-add').click();
 		await tab('New Chat').waitFor();
-		expect(!await agent.getByText('All done.').count(), 'the last chat is still there');
+		expect(!await agent.getByText('All done.').count(), 'the last chat is still on show');
+		await page.locator('.conn-tab', { hasText: 'edit index.html' }).locator('.conn-tab-close').click({ force: true });
 		await page.locator('.part.auxiliarybar .title-actions .action-label.codicon-history').click();
 		const row = page.locator('.quick-input-list .monaco-list-row', { hasText: 'edit index.html' });
 		await row.waitFor(); await screen('agent-4-chats'); await row.click();

@@ -7,12 +7,22 @@
 // or with HOME set to an empty one:
 //   mkdir -p /tmp/conn-home; HOME=/tmp/conn-home CONN_CHECK_HOME=1 xvfb-run -a -s "-screen 0 1600x1000x24" node conn/check-app.mjs new .build/conn-app/app/conn
 // `claude` has to be on the PATH. It talks to the stand-in API of the Conn repo, and no account is used.
-import { _electron } from 'playwright-core';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+
+// Playwright has every page believe it has the focus. On macOS Electron 43 dies of that when such a page goes to another
+// site (blink::InspectorEmulationAgent::disable), which nobody has who is not testing.
+if (process.platform === 'darwin') {
+	const file = path.join(path.dirname(createRequire(import.meta.url).resolve('playwright-core/package.json')), 'lib/coreBundle.js');
+	const was = fs.readFileSync(file, 'utf8'), now = was.replace(/("Emulation\.setFocusEmulationEnabled", \{ enabled: )true/, '$1false');
+	if (now === was && !/setFocusEmulationEnabled", \{ enabled: false/.test(was)) { throw new Error('Playwright gives pages the focus in another way now.'); }
+	fs.writeFileSync(file, now);
+}
+const { _electron } = await import('playwright-core');
 
 const [which, program, pictures = 'conn-shots'] = process.argv.slice(2);
 if (!process.env.CI && !process.env.CONN_CHECK_HOME) { console.error('This writes to the home folder. See the top of the file.'); process.exit(2); }

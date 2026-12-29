@@ -20,6 +20,8 @@ copy's `conn.real` and `CHROME_DEVEL_SANDBOX` to `/opt/conn/chrome-sandbox`.
 | Script | About |
 |---|---|
 | `conn/check-agent.mjs` | The chat beside the code, and the agent window |
+| `conn/check-browser.mjs` | The agent beside the code in the editor's browser. With `CONN_AGENT=codex`, Codex |
+| `conn/check-chats.mjs` | The chats beside the code, each in a tab, and that they come back with the window |
 | `conn/check-settings.mjs` | The tab with Conn's settings: agents, models, tools |
 | `conn/check-windows.mjs` | Which windows there are: starting, closing, coming back |
 | `conn/check-edits.mjs` | Keeping and undoing what an agent changed |

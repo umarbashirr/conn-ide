@@ -43,6 +43,12 @@ export interface IBrowserViewMainService extends IBrowserViewService {
 	/** Create a new target and return it. */
 	createTarget(url: string, context: IBrowserViewCreationContext): Promise<BrowserView>;
 
+	/** The tabs of a window, the oldest first. */
+	viewsOf(windowId: number): BrowserView[];
+
+	/** A new tab in a window, with the storage the window's own have. */
+	openTab(windowId: number, background: boolean): BrowserView;
+
 	/** Validate that a view can be exposed to an agent audience. */
 	validateAgentAccess(view: BrowserView): void;
 
@@ -109,6 +115,19 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
 
 	async createTarget(url: string, context: IBrowserViewCreationContext): Promise<BrowserView> {
 		return this.openNew(url, context, { preserveFocus: true }, 'cdpCreated');
+	}
+
+	viewsOf(windowId: number): BrowserView[] {
+		return [...this.browserViews.values()].filter(view => view.host.windowId === windowId && view.presentation === BrowserViewPresentation.Listed);
+	}
+
+	openTab(windowId: number, background: boolean): BrowserView {
+		return this._createBrowserView(generateUuid(), {
+			host: { windowId },
+			owner: { type: 'user' },
+			// Until the window has said, one that keeps nothing.
+			session: this._windowConfigurations.get(windowId)?.newTabSession ?? { scope: BrowserViewStorageScope.Ephemeral },
+		}, { preserveFocus: true, pinned: true, background });
 	}
 
 	private _resolveBrowserSession(id: string, hostWindowId: number, selector: BrowserViewSessionSelector): BrowserSession {

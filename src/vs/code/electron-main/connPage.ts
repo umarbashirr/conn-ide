@@ -134,22 +134,32 @@ export const PANEL_SCRIPT = String.raw`(() => {
 	const file = async (what, path, line) => tell(what, { dir: (await window.conn.project.info()).focused || '', path, line: line || '' });
 	const panel = () => document.querySelector('#sheet')?.dataset.right ? document.querySelector('#right [role=tab][data-state=active]')?.id || 'open' : '';
 
-	// Which chat is on screen. Conn tells its own list, which is not shown here.
-	let active;
+	// Which chats there are, and the one on screen. Conn tells its own list, which is not shown here: the editor has them in tabs.
+	let active, told;
 	const rail = window.connRail;
 	const sync = rail.sync;
 	const follow = (state) => {
-		const chat = state.chats?.find((chat) => chat.key === state.active);
-		if (chat?.title !== active?.title || !active) {
-			tell('title', { title: chat?.title || '' });
+		const chats = new Map(state.chats?.map((chat) => [chat.key, chat]));
+		active = chats.get(state.active) || { key: state.active };
+		const open = state.open.map((key) => {
+			const { session, title, waiting, activity } = chats.get(key) || {};
+			return { key, session: session || undefined, title: title || '', state: waiting ? 'waiting' : ['working', 'finished'].includes(activity?.state) ? activity.state : undefined };
+		});
+		const list = JSON.stringify({ chats: open, active: state.active, page: performance.timeOrigin });
+		if (list !== told) {
+			tell('chats', { list });
+			told = list;
 		}
-		active = chat || { key: state.active };
 	};
-	rail.sync = (state) => { sync(state); follow(state || {}); };
+	rail.sync = (state) => { sync(state); follow(state); };
+	if (rail.last) {
+		follow(rail.last);
+	}
 	window.connIde = {
 		chat: () => active && JSON.parse(JSON.stringify(active)),
 		settings: (section) => tell('settings', { section: typeof section === 'string' ? section : '' })
 	};
+	window.pickElement = () => tell('pick');
 
 	let opened = 0;
 	const files = window.connFiles;

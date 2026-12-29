@@ -46,6 +46,9 @@ export class BrowserSession {
 
 	// #region Static registry
 
+	/** More scripts for every page, for sessions made from then on. Conn's has the helper its agents drive a page with. */
+	static readonly preloads = new Set<string>();
+
 	/**
 	 * Primary store — keyed by Electron session so entries are
 	 * automatically removed when the Electron session is GC'd.
@@ -424,6 +427,9 @@ export class BrowserSession {
 	 * Apply permissions, protocols, and preload scripts to the session.
 	 */
 	private configure(): void {
+		for (const filePath of BrowserSession.preloads) {
+			this.electronSession.registerPreloadScript({ type: 'frame', filePath });
+		}
 		this._permissions.configure(this.electronSession);
 		this.electronSession.registerPreloadScript({
 			type: 'frame',
