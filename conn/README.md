@@ -112,8 +112,23 @@ Kept small, so upstream merges stay easy:
 
 After an upstream merge, run `conn/brand.mjs` and `conn/theme.mjs` again.
 
+## Releases
+
+The installers are built by `.github/workflows/release.yml` of the
+[Conn repo](https://github.com/umarbashirr/Conn), from the commit of this one
+that its `.github/editor-commit` names, on GitHub's Linux, Windows and macOS
+machines. `conn/package.mjs` makes them there as it does here. Then
+`conn/check-app.mjs` runs on a clean machine of each: the release before is
+installed and used, the new one is installed over it, and its windows, terminals,
+agents and browser have to work. Actions are off in this repo, so that VS Code's
+own workflows stay out of it.
+
+`conn/pictures.mjs` takes the pictures and the film frames of useconn.dev, with
+the made-up project in `conn/nordlys`. The checks in `lib.mjs` take
+`CONN_PROJECT` for another project, `CONN_ARGS` for more arguments and
+`CONN_LIMIT` for more seconds.
+
 ## Not done yet
 
-- Windows and macOS icons are still VS Code's.
-- The name is "Conn IDE" and its data is in `~/.conn-ide`, apart from the Conn
-  people already use. Both change with the release that moves their chats over.
+- The macOS app is not signed by Apple, so a person has to allow it once.
+- There is no build for Windows or Linux on ARM, or for Macs with Intel.

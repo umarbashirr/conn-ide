@@ -16,9 +16,9 @@ fs.mkdirSync(shots, { recursive: true });
 fs.mkdirSync(path.join(root, '.build/conn-logs'), { recursive: true });
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `conn-ide-${which}-`));
 export const at = (...p) => path.join(tmp, ...p);
-export const project = at('shop');
+export const project = at(path.basename(process.env.CONN_PROJECT ?? 'shop'));
 fs.mkdirSync(at('home/.conn'), { recursive: true });
-fs.cpSync(path.join(verify, 'fixtures/shop'), project, { recursive: true });
+fs.cpSync(process.env.CONN_PROJECT ?? path.join(verify, 'fixtures/shop'), project, { recursive: true });
 const git = (...a) => execFileSync('git', ['-c', 'user.name=check', '-c', 'user.email=check@localhost', ...a], { cwd: project });
 git('init', '-q'); git('add', '.'); git('commit', '-qm', 'start');
 fs.writeFileSync(at('home/.zshrc'), '');
@@ -59,7 +59,8 @@ const sweep = () => {
 	fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 };
 const keepLog = () => fs.writeFileSync(path.join(root, `.build/conn-logs/${which}-app.log`), log);
-setTimeout(() => { console.log('FAIL  the run took over 75s'); keepLog(); sweep(); process.exit(1); }, 75000).unref();
+const limit = Number(process.env.CONN_LIMIT ?? 75);
+setTimeout(() => { console.log(`FAIL  the run took over ${limit}s`); keepLog(); sweep(); process.exit(1); }, limit * 1000).unref();
 let failed = 0, page, agent, log = '';
 export const check = async (name, fn) => {
 	const from = Date.now();
@@ -70,7 +71,7 @@ export const expect = (ok, why) => { if (!ok) { throw new Error(why); } };
 
 export const app = await _electron.launch({
 	executablePath: process.env.CONN_BUILT ?? path.join(root, 'conn/run.sh'), cwd: root, env: { ...env, ...(!process.env.CONN_BUILT && { CONN_APP_ROOT: connRoot }) }, timeout: 60000, chromiumSandbox: true,
-	args: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-release-notes', '--password-store=basic', `--user-data-dir=${at('data')}`, `--extensions-dir=${at('ext')}`],
+	args: [project, '--disable-gpu', '--disable-workspace-trust', '--skip-release-notes', '--password-store=basic', `--user-data-dir=${at('data')}`, `--extensions-dir=${at('ext')}`, ...(process.env.CONN_ARGS?.split(' ') ?? [])],
 });
 app.process().stdout.on('data', (d) => { log += d; }); app.process().stderr.on('data', (d) => { log += d; });
 export const errors = [];

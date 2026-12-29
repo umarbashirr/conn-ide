@@ -16,11 +16,10 @@ if (!forEditor) {
 	require('../../conn/app.asar.unpacked/cli/conn.js');
 } else {
 	if (!first.startsWith('-') && !isFile(first)) { args.unshift('--goto'); } // conn src/app.ts:12
-	const app = path.dirname(process.execPath);
 	const { spawnSync } = require('child_process');
 	// The editor's command line starts the app itself, past the script on Linux that knows whether its sandbox can be on.
 	const script = process.execPath.replace(/\.real$/, '');
 	if (script !== process.execPath && spawnSync(script, ['--sandbox-check']).status) { args.unshift('--no-sandbox'); }
-	const { status } = spawnSync(process.execPath, [path.join(app, 'resources/app/out/cli.js'), ...args], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+	const { status } = spawnSync(process.execPath, [path.join(__dirname, '../../app/out/cli.js'), ...args], { stdio: 'inherit', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
 	process.exit(status ?? 1);
 }

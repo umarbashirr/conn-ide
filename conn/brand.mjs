@@ -69,5 +69,21 @@ const ghost = (ink, opacity) => svg(
 for (const [name, ink, opacity] of [['dark', '#e4dfd6', .1], ['light', '#312c26', .1], ['hcDark', '#ffffff', .3], ['hcLight', '#000000', .3]]) {
 	fs.writeFileSync(at(`src/vs/workbench/browser/parts/editor/media/letterpress-${name}.svg`), ghost(ink, opacity));
 }
-fs.copyFileSync(path.join(connRepo, 'build/icon.png'), at('resources/linux/code.png'));
+const icon = path.join(connRepo, 'build/icon.png');
+fs.copyFileSync(icon, at('resources/linux/code.png'));
+const sharp = createRequire(path.join(connRepo, 'package.json'))('sharp');
+const png = (size) => sharp(icon).resize(size, size).png().toBuffer();
+// Windows: the icon the Conn before this one had, and the tile in the Start menu.
+fs.copyFileSync(path.join(connRepo, 'setup/windows/conn.ico'), at('resources/win32/code.ico'));
+for (const size of [70, 150]) { fs.writeFileSync(at(`resources/win32/code_${size}x${size}.png`), await png(size)); }
+// macOS: a list of PNGs, each with its name and its length.
+const parts = [];
+for (const [name, size] of [['icp4', 16], ['icp5', 32], ['ic11', 32], ['ic12', 64], ['ic07', 128], ['ic13', 256], ['ic08', 256], ['ic14', 512], ['ic09', 512]]) {
+	const picture = await png(size), head = Buffer.alloc(8);
+	head.write(name, 'latin1'); head.writeUInt32BE(picture.length + 8, 4);
+	parts.push(head, picture);
+}
+const head = Buffer.alloc(8);
+head.write('icns', 'latin1'); head.writeUInt32BE(Buffer.concat(parts).length + 8, 4);
+fs.writeFileSync(at('resources/darwin/code.icns'), Buffer.concat([head, ...parts]));
 console.log('branded as', product.nameLong);
