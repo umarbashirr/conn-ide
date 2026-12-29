@@ -44,6 +44,6 @@ export function folderFromConn(argv: string[], env: NodeJS.ProcessEnv, hasPaths:
 	const folder = env.CONN_CWD;
 	delete env.CONN_CWD;
 	if (folder && !hasPaths) {
-		argv.push(folder);
+		argv.splice(1, 0, folder); // before the flags, or the last of them takes it for its value
 	}
 }

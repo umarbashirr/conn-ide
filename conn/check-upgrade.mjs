@@ -47,8 +47,8 @@ const until = async (fn, what, ms = 25000) => {
 	throw new Error(`waited for ${what}`);
 };
 const flags = ['--no-sandbox', '--disable-gpu', '--password-store=gnome-libsecret'];
-const start = async (executablePath, args) => {
-	const app = await _electron.launch({ executablePath, args: [...args, ...flags], env: { ...process.env, CONN_CWD: at('shop') }, cwd: at('home'), timeout: 30000 });
+const start = async (executablePath, args, folder = {}) => {
+	const app = await _electron.launch({ executablePath, args: [...args, ...flags], env: { ...process.env, ...folder }, cwd: at('home'), timeout: 30000 });
 	const agent = await until(() => app.context().pages().find((p) => /build\/renderer\/index\.html/.test(p.url())), 'Conn');
 	agent.setDefaultTimeout(15000);
 	await agent.waitForFunction(() => !!window.connChat);
@@ -67,7 +67,7 @@ const all = { cookie: 'signed-in', vault: ['Shop key'], secret: SECRET, stored: 
 
 const oldElectron = path.join(connRoot, 'node_modules/electron/dist/electron');
 await check('today\'s Conn puts things in its folder', async () => {
-	const old = await start(oldElectron, [connRoot]);
+	const old = await start(oldElectron, [connRoot], { CONN_CWD: at('shop') });
 	await old.app.evaluate(async ({ session }) => { const s = session.fromPartition('persist:conn-0123456789abcdef'); await s.cookies.set({ url: 'https://shop.example', name: 'sid', value: 'signed-in', secure: true, expirationDate: Date.now() / 1000 + 1e6 }); await s.cookies.flushStore(); });
 	const saved = await old.agent.evaluate((secret) => { localStorage.setItem('check', 'kept'); return window.conn.vault.save({ name: 'Shop key', secret }); }, SECRET);
 	if (saved.error) { throw new Error(saved.error); }
@@ -81,7 +81,7 @@ await check('the new Conn starts on the same folder, with the agent window as to
 if (now) {
 	await check('sign-ins, vault and what the window stored are all there', async () => same(await has(now), all, 'what it has'));
 	let page;
-	await check('its switch opens the editor, on the folder `conn <folder>` names', async () => {
+	await check('its switch opens the editor, on the folder Conn was on', async () => {
 		await now.agent.locator('#conn-ide-switch button', { hasText: 'Editor' }).click();
 		page = await until(() => now.app.context().pages().find((p) => p.url().startsWith('vscode-file:')), 'the editor');
 		page.setDefaultTimeout(15000);
@@ -125,6 +125,6 @@ if (now) {
 	});
 	await stop(now.app);
 }
-await check('today\'s Conn still works on it afterwards', async () => { const old = await start(oldElectron, [connRoot]); same(await has(old), all, 'what it has'); await stop(old.app); });
+await check('today\'s Conn still works on it afterwards', async () => { const old = await start(oldElectron, [connRoot], { CONN_CWD: at('shop') }); same(await has(old), all, 'what it has'); await stop(old.app); });
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

@@ -15,7 +15,7 @@ import { validatedIpcMain } from '../../base/parts/ipc/electron-main/ipcMain.js'
 import { DeferredPromise, timeout } from '../../base/common/async.js';
 import { Disposable, toDisposable } from '../../base/common/lifecycle.js';
 import { basename, join, resolve, sep } from '../../base/common/path.js';
-import { IProcessEnvironment, isMacintosh } from '../../base/common/platform.js';
+import { IProcessEnvironment, isMacintosh, isWindows } from '../../base/common/platform.js';
 import { sanitizeProcessEnvironment } from '../../base/common/processes.js';
 import { URI } from '../../base/common/uri.js';
 import { IEnvironmentMainService } from '../../platform/environment/electron-main/environmentMainService.js';
@@ -202,7 +202,9 @@ export class ConnAgentView extends Disposable {
 	) {
 		super();
 
-		this.root = process.env['CONN_APP_ROOT'] || (environmentMainService.isBuilt ? join(environmentMainService.appRoot, '..', 'conn', 'app.asar') : join(environmentMainService.appRoot, '..', 'conn'));
+		const root = process.env['CONN_APP_ROOT'] || (environmentMainService.isBuilt ? join(environmentMainService.appRoot, '..', 'conn', 'app.asar') : join(environmentMainService.appRoot, '..', 'conn'));
+		// Conn knows its pages by their address, in which Chromium writes the drive large and VS Code small.
+		this.root = isWindows ? root.replace(/^[a-z]:/, drive => drive.toUpperCase()) : root;
 		// The app has the folder Conn has always had. A build run from its source keeps away from that.
 		this.userData = environmentMainService.isBuilt ? environmentMainService.userDataPath : join(environmentMainService.userDataPath, 'conn-agent');
 
@@ -900,8 +902,10 @@ export class ConnAgentView extends Disposable {
 			get: (target, key) => key === 'getAllWindows' ? () => [...this.windows] : Reflect.get(target, key)
 		});
 		const WebContentsView = new Proxy(electron.WebContentsView, {
-			construct: (target, args: [Electron.WebContentsViewConstructorOptions?]) => {
-				const view = this.make(() => new target(...args));
+			construct: (target, [options = {}]: [Electron.WebContentsViewConstructorOptions?]) => {
+				// A view with no storage of its own shows a page of Conn's, such as what an agent does to the page under it.
+				const own = options.webContents || options.webPreferences?.session;
+				const view = this.make(() => new target(own ? options : { ...options, webPreferences: { partition: PARTITION, ...options.webPreferences } }));
 				connContents.add(view.webContents);
 				return view;
 			}

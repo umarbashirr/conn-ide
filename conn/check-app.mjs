@@ -31,7 +31,7 @@ if (which === 'old' || !fs.existsSync(path.join(shop, 'a.txt'))) {
 }
 
 const env = { ...process.env, CONN_CWD: shop };
-for (const k of Object.keys(env)) { if (/^(CLAUDE|ANTHROPIC|CONN_(BRIDGE|TOKEN|MCP|APP)|ELECTRON_RUN_AS_NODE$|WAYLAND_DISPLAY$|XDG_CONFIG_HOME$|XDG_RUNTIME_DIR$|DBUS_SESSION_BUS_ADDRESS$)/.test(k)) { delete env[k]; } }
+for (const k of Object.keys(env)) { if (/^(CLAUDE|ANTHROPIC|CONN_(BRIDGE|TOKEN|MCP|APP$)|ELECTRON_RUN_AS_NODE$|WAYLAND_DISPLAY$|XDG_CONFIG_HOME$|XDG_RUNTIME_DIR$|DBUS_SESSION_BUS_ADDRESS$)/.test(k)) { delete env[k]; } }
 let failed = 0;
 const picture = (name) => {
 	const file = path.join(shots, `${platform}-${name}.png`);
@@ -54,9 +54,13 @@ const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { r
 // The keychain of a build machine asks someone for a password, so not that one.
 const flags = platform === 'darwin' ? ['--use-mock-keychain'] : platform === 'linux' ? ['--password-store=basic', ...(process.env.CI ? [] : ['--disable-gpu'])] : [];
 let log = '';
-const start = async () => {
+const launch = async () => {
 	const app = await _electron.launch({ executablePath: path.resolve(program), args: flags, env, cwd: shop, timeout: 60000, chromiumSandbox: true });
 	for (const out of ['stdout', 'stderr']) { app.process()[out].on('data', (d) => { log += d; }); }
+	return app;
+};
+const start = async () => {
+	const app = await launch();
 	const agent = await until(() => app.context().pages().find((p) => /build[\\/]renderer[\\/]index\.html$/.test(p.url().replace(/[?#].*/, ''))), 'Conn', 60000);
 	agent.setDefaultTimeout(20000);
 	await agent.waitForFunction(() => !!window.connChat, null, { timeout: 60000 });
@@ -92,8 +96,65 @@ setTimeout(() => { console.log('FAIL  the run took over 6 minutes'); picture('fa
 
 const ask = async (page, text) => { await page.locator('#composer [contenteditable="true"]').click(); await page.keyboard.insertText(text); await page.keyboard.press('Enter'); };
 let app, agent, page;
-await check('it starts', async () => { const from = Date.now(); ({ app, agent } = await start()); return `${Date.now() - from}ms`; });
-if (app) {
+const mod = platform === 'darwin' ? 'Meta' : 'Control';
+const runs = async (at, where, file) => {
+	// What is typed before the shell is there gets lost, and nothing in the page says when it is.
+	await until(async () => { await at.locator(where).first().focus(); await at.keyboard.type(`echo ran > ${file}\r`); await new Promise((r) => setTimeout(r, 1500)); return !!read(path.join(shop, file)).trim(); }, 'the command', 40000);
+	// PowerShell 5 writes UTF-16.
+	if (!/^ran\s*$/.test(read(path.join(shop, file)).replace(/[^\x20-\x7e\n]/g, ''))) { throw new Error(`it wrote ${JSON.stringify(read(path.join(shop, file)))}`); }
+};
+const conns = (query) => (p) => /renderer[\\/]index\.html/.test(p.url()) && (new URL(p.url()).search.startsWith(query));
+const editorOf = (name) => async () => { for (const p of app.context().pages().filter((p) => p.url().startsWith('vscode-file:'))) { if (await p.locator('.explorer-folders-view .monaco-list-row', { hasText: name }).count().catch(() => 0)) { return p; } } };
+const command = (...args) => {
+	const dir = path.dirname(path.resolve(program));
+	const [file, ...first] = platform === 'win32' ? ['cmd.exe', '/c', path.join(dir, 'bin', 'conn.cmd')] : platform === 'darwin' ? [path.join(dir, '../Resources/app/bin/code')] : [path.resolve(program), path.join(dir, 'resources/app.asar.unpacked/cli/conn.js')];
+	const cli = { ...env, ...(platform === 'linux' && { ELECTRON_RUN_AS_NODE: '1' }) }; delete cli.CONN_CWD;
+	execFileSync(file, [...first, ...args], { env: cli, timeout: 30000 });
+};
+await check('named a folder, it starts as an editor on that', async () => {
+	const from = Date.now();
+	app = await launch();
+	page = await until(editorOf('a.txt'), 'the editor', 90000);
+	page.setDefaultTimeout(20000);
+	return `${Date.now() - from}ms`;
+});
+if (page) {
+	await check('a terminal of the editor\'s runs', async () => {
+		await page.bringToFront(); await page.keyboard.press('Control+Backquote');
+		// Asked once for a folder, before the first thing runs in it.
+		await page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Trust Folder' }).click();
+		await page.locator('.xterm-helper-textarea').first().waitFor({ state: 'attached' });
+		await runs(page, '.xterm-helper-textarea', 'ran-editor.txt');
+	});
+	await check('an agent beside the code edits a file, once allowed', async () => {
+		const chat = await until(() => app.context().pages().find(conns('?chat')), 'the chat beside the code', 60000);
+		chat.setDefaultTimeout(30000);
+		await ask(chat, 'edit a.txt: hello => goodbye ;; say: Said goodbye.');
+		await chat.locator('button', { hasText: /^Allow/ }).first().click();
+		await chat.getByText('Said goodbye.', { exact: true }).last().waitFor({ timeout: 60000 });
+		same(read(path.join(shop, 'a.txt')).trim(), 'goodbye', 'the file');
+		await page.locator('.statusbar-item', { hasText: 'to review' }).waitFor();
+	});
+	await page.waitForTimeout(500); picture('editor');
+	await check('the `conn` command opens a file in it, and another folder beside it', async () => {
+		fs.writeFileSync(path.join(shop, 'b.txt'), 'opened\n');
+		command(path.join(shop, 'b.txt'));
+		await page.locator('.tab', { hasText: 'b.txt' }).waitFor();
+		fs.mkdirSync(at('other'), { recursive: true }); fs.writeFileSync(at('other/c.txt'), 'other\n');
+		command(at('other'));
+		await until(editorOf('c.txt'), 'the other folder');
+	});
+	await check('its switch goes to the agent window, on the same folder', async () => {
+		await page.bringToFront(); await page.locator('.conn-switch button', { hasText: 'Agent' }).click();
+		agent = await until(() => app.context().pages().find(conns('')) && app.context().pages().filter(conns('')).find((p) => !new URL(p.url()).search), 'the agent window', 60000);
+		agent.setDefaultTimeout(20000);
+		await agent.waitForFunction(() => !!window.connChat, null, { timeout: 60000 });
+		await until(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible() && /renderer.index\.html$/.test(w.webContents.getURL()))), 'it to show');
+		await agent.locator('#composer', { hasText: /./ }).waitFor();
+		same(path.basename((await agent.evaluate(() => window.conn.project.info())).focused).toLowerCase(), 'shop', 'its folder');
+	});
+}
+if (agent) {
 	if (fs.existsSync(at('folder.txt'))) {
 		await check('it has what the Conn before it left', async () => {
 			same((await app.evaluate(({ app }) => app.getPath('userData'))).toLowerCase(), read(at('folder.txt')).toLowerCase(), 'its folder');
@@ -104,52 +165,6 @@ if (app) {
 		same(await app.evaluate(({ app }) => app.getName()), 'conn', 'its name');
 		same((await agent.evaluate(() => window.conn.updates.info())).app?.current, JSON.parse(read(path.join(connRoot, 'package.json'))).version, 'the version');
 	});
-	await check('its switch opens the editor, on the folder', async () => {
-		await agent.evaluate(() => document.querySelector('#boot')?.remove());
-		await agent.locator('#conn-ide-switch button', { hasText: 'Editor' }).click();
-		page = await until(() => app.context().pages().find((p) => p.url().startsWith('vscode-file:') && /workbench/.test(p.url())), 'the editor');
-		page.setDefaultTimeout(20000);
-		await page.locator('.explorer-folders-view .monaco-list-row', { hasText: 'a.txt' }).waitFor({ timeout: 60000 });
-	});
-	const mod = platform === 'darwin' ? 'Meta' : 'Control';
-	const runs = async (at, where, file) => {
-		// What is typed before the shell is there gets lost, and nothing in the page says when it is.
-		await until(async () => { await at.locator(where).first().focus(); await at.keyboard.type(`echo ran > ${file}\r`); await new Promise((r) => setTimeout(r, 1500)); return !!read(path.join(shop, file)).trim(); }, 'the command', 40000);
-		// PowerShell 5 writes UTF-16.
-		if (!/^ran\s*$/.test(read(path.join(shop, file)).replace(/[^\x20-\x7e\n]/g, ''))) { throw new Error(`it wrote ${JSON.stringify(read(path.join(shop, file)))}`); }
-	};
-	if (page) {
-		await check('a terminal of the editor\'s runs', async () => {
-			await page.bringToFront();
-			await page.keyboard.press(`${mod}+Shift+P`);
-			await page.locator('.quick-input-widget input').first().fill('>Terminal: Create New Terminal');
-			await page.locator('.quick-input-list .monaco-list-row', { hasText: 'Create New Terminal' }).first().waitFor(); await page.keyboard.press('Enter');
-			// Asked once for a folder, before the first thing runs in it.
-			await page.locator('.monaco-dialog-box .monaco-button', { hasText: 'Trust Folder' }).click();
-			await page.locator('.xterm-helper-textarea').first().waitFor({ state: 'attached' });
-			await runs(page, '.xterm-helper-textarea', 'ran-editor.txt');
-		});
-		await check('an agent beside the code edits a file, once allowed', async () => {
-			const chat = await until(async () => {
-				for (const p of app.context().pages().filter((p) => /renderer[\\/]index\.html/.test(p.url()))) { if (await p.evaluate(() => !!window.connChat && !!window.connIde?.chat).catch(() => false)) { return p; } }
-			}, 'the chat beside the code', 60000);
-			chat.setDefaultTimeout(30000);
-			await ask(chat, 'edit a.txt: hello => goodbye ;; say: Said goodbye.');
-			await chat.locator('button', { hasText: /^Allow/ }).first().click();
-			await chat.getByText('Said goodbye.', { exact: true }).last().waitFor({ timeout: 60000 });
-			same(read(path.join(shop, 'a.txt')).trim(), 'goodbye', 'the file');
-			await page.locator('.statusbar-item', { hasText: 'to review' }).waitFor();
-		});
-		await page.waitForTimeout(500); picture('editor');
-		await check('the `conn` command opens a file in it', async () => {
-			const dir = path.dirname(path.resolve(program));
-			const [command, ...args] = platform === 'win32' ? ['cmd.exe', '/c', path.join(dir, 'bin', 'conn.cmd')] : platform === 'darwin' ? [path.join(dir, '../Resources/app/bin/code')] : [path.resolve(program), path.join(dir, 'resources/app.asar.unpacked/cli/conn.js')];
-			fs.writeFileSync(path.join(shop, 'b.txt'), 'opened\n');
-			const cli = { ...env, ...(platform === 'linux' && { ELECTRON_RUN_AS_NODE: '1' }) }; delete cli.CONN_CWD;
-			execFileSync(command, [...args, path.join(shop, 'b.txt')], { env: cli, timeout: 30000 });
-			await page.locator('.tab', { hasText: 'b.txt' }).waitFor();
-		});
-	}
 	await check('a terminal of the agent window\'s runs', async () => {
 		await agent.bringToFront(); await agent.locator('body').click({ position: { x: 5, y: 5 } }).catch(() => { });
 		await agent.keyboard.press('Control+Shift+T');
@@ -163,13 +178,18 @@ if (app) {
 			const allow = agent.locator('button', { hasText: /^Allow/ }).first();
 			if (await allow.isVisible().catch(() => false)) { await allow.click({ timeout: 2000 }).catch(() => { }); }
 			return done.isVisible().catch(() => false);
-		}, 'its answer', 90000);
+		}, 'its answer', 60000).catch(async (e) => {
+			const pages = await app.evaluate(({ webContents }) => webContents.getAllWebContents().map((w) => `${w.getURL().slice(-60)}${w.isLoading() ? ' (loading)' : ''}`));
+			console.log(`      the chat says: ${JSON.stringify((await agent.locator('section#agent').innerText()).slice(-700))}\n      the pages are: ${pages.join(', ')}`);
+			throw e;
+		});
 		same(read(path.join(shop, 'ran-bash.txt')).trim(), 'ran', 'what the command wrote');
 		same(await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find((w) => w.getURL() === url)?.getTitle(), url), 'Shop', 'the page\'s title');
 	});
 	await agent.waitForTimeout(500); picture('agent');
-	await stop(app);
+	await check('every page of its own was let in', async () => { const refused = log.split('\n').find((line) => /Refused to load resource|is only for the Conn window/.test(line)); if (refused) { throw new Error(refused.slice(0, 200)); } });
 }
+if (app) { await stop(app); }
 api.kill(); site.close();
 fs.writeFileSync(path.join(shots, `${platform}-app.log`), log);
 console.log(failed ? `${failed} failed` : 'all passed');

@@ -68,7 +68,7 @@ if (process.platform === 'win32') {
 app.setPath('userData', userDataPath);
 if (!process.env['VSCODE_DEV']) {
 	takeOver(app, userDataPath);
-	folderFromConn(process.argv, process.env, args._.length > 0);
+	folderFromConn(process.argv, process.env, args._.length > 1); // the first is the app itself
 }
 perf.mark('code/didGetUserDataPath');
 
