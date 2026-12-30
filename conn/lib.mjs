@@ -25,7 +25,7 @@ const git = (...a) => execFileSync('git', ['-c', 'user.name=check', '-c', 'user.
 git('init', '-q'); git('add', '.'); git('commit', '-qm', 'start');
 fs.writeFileSync(at('home/.zshrc'), '');
 fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({
-	onboarding: { done: true, step: 0, version: 1 }, tours: { off: true },
+	onboarding: { done: which !== 'setup', step: 0, version: 1 },
 	// One of them is about what agents may do unasked, and one about being asked.
 	agent: { mode: which === 'edits' ? 'bypass' : 'ask', ...(process.env.CONN_AGENT && { provider: process.env.CONN_AGENT }) }
 }));

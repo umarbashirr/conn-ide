@@ -36,7 +36,7 @@ const use = (n) => {
 	fs.cpSync(path.join(root, '../conn/.claude/skills/verify/fixtures/shop'), at('shop'), { recursive: true });
 	for (const a of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'start']]) { execFileSync('git', ['-c', 'user.name=b', '-c', 'user.email=b@localhost', ...a], { cwd: at('shop') }); }
 	fs.writeFileSync(at('home/.zshrc'), '');
-	fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 }, tours: { off: true } }));
+	fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 } }));
 	return true;
 };
 

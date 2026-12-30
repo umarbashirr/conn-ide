@@ -34,7 +34,7 @@ const shop = at('shop');
 const shots = path.resolve(pictures);
 fs.mkdirSync(shots, { recursive: true }); fs.mkdirSync(shop, { recursive: true }); fs.mkdirSync(path.join(os.homedir(), '.conn'), { recursive: true });
 if (which === 'old' || !fs.existsSync(path.join(shop, 'a.txt'))) {
-	fs.writeFileSync(path.join(os.homedir(), '.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 }, tours: { off: true }, agent: { mode: 'ask' } }));
+	fs.writeFileSync(path.join(os.homedir(), '.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 }, agent: { mode: 'ask' } }));
 	fs.writeFileSync(path.join(shop, 'a.txt'), 'hello\n');
 	const git = (...a) => execFileSync('git', ['-c', 'user.name=check', '-c', 'user.email=check@localhost', ...a], { cwd: shop });
 	git('init', '-q'); git('add', '.'); git('commit', '-qm', 'start');

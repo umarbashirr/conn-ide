@@ -16,7 +16,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'conn-ide-windows-'));
 const at = (...p) => path.join(tmp, ...p);
 for (const dir of ['home/.conn', 'one', 'two']) { fs.mkdirSync(at(dir), { recursive: true }); }
 fs.writeFileSync(at('one/a.txt'), 'one'); fs.writeFileSync(at('two/b.txt'), 'two');
-fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 }, tours: { off: true } }));
+fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 } }));
 let asked = 0;
 const other = http.createServer((req, res) => { if (req.url === '/focus') { asked++; } res.end('{}'); });
 await new Promise((r) => other.listen(0, '127.0.0.1', r));

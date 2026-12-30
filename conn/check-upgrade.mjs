@@ -29,7 +29,7 @@ if (!process.env.CONN_CHECK_TMP) {
 const tmp = process.env.CONN_CHECK_TMP;
 const at = (...p) => path.join(tmp, ...p);
 const shots = path.join(root, '.build/conn-shots'); fs.mkdirSync(shots, { recursive: true });
-fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 }, tours: { off: true } }));
+fs.writeFileSync(at('home/.conn/settings.json'), JSON.stringify({ onboarding: { done: true, step: 0, version: 1 } }));
 fs.writeFileSync(at('shop/a.txt'), 'hello');
 const SECRET = 'made-up-value';
 const data = at('home/.config/conn');
