@@ -41,6 +41,9 @@ if (which === 'old' || !fs.existsSync(path.join(shop, 'a.txt'))) {
 }
 
 const env = { ...process.env, CONN_CWD: shop };
+// The one before is started on nothing, so that it is the agent window that
+// comes: the chat beside the code keeps its own storage.
+if (which === 'old') { delete env.CONN_CWD; }
 for (const k of Object.keys(env)) { if (/^(CLAUDE|ANTHROPIC|CONN_(BRIDGE|TOKEN|MCP|APP$)|ELECTRON_RUN_AS_NODE$|WAYLAND_DISPLAY$|XDG_CONFIG_HOME$|XDG_RUNTIME_DIR$|DBUS_SESSION_BUS_ADDRESS$)/.test(k)) { delete env[k]; } }
 let failed = 0;
 const picture = (name) => {
@@ -71,7 +74,7 @@ const launch = async () => {
 };
 const start = async () => {
 	const app = await launch();
-	const agent = await until(() => app.context().pages().find((p) => /build[\\/]renderer[\\/]index\.html$/.test(p.url().replace(/[?#].*/, ''))), 'Conn', 60000);
+	const agent = await until(() => app.context().pages().find((p) => /build[\\/]renderer[\\/]index\.html$/.test(p.url())), 'the agent window', 60000);
 	agent.setDefaultTimeout(20000);
 	await agent.waitForFunction(() => !!window.connChat, null, { timeout: 60000 });
 	return { app, agent };
