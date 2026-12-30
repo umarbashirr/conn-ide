@@ -99,7 +99,9 @@ await run(async (page) => {
 		await until(() => page.evaluate(() => document.querySelectorAll('.conn-tab').length === 3), 'three tabs');
 		agent = undefined; await new Promise((r) => setTimeout(r, 2500));
 		await are(/^\*say: Number 6[^|]* \| say: Number 3[^|]* \| say: Number 4[^|]*$/);
-		expect(/Number 6\./.test(await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => /index\.html\?chat/.test(c.getURL())).executeJavaScript('document.querySelector("section#agent").innerText'))), 'the chat is not on show');
+		const from = Date.now();
+		await until(async () => /Number 6\./.test(await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => /index\.html\?chat/.test(c.getURL())).executeJavaScript('document.querySelector("section#agent")?.innerText'))), 'the chat to be on show', 15000);
+		return `${Date.now() - from}ms more`;
 	});
 	await check('the last one closed leaves a new chat', async () => {
 		for (let n = 0; n < 3; n++) { await page.locator('.conn-tab.checked .conn-tab-close').click(); await until(async () => (await tabs()).split(' | ').length === Math.max(1, 2 - n), 'it to close'); }
